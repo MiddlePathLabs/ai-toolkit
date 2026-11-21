@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import prisma from '@/server/prisma';
+import { isProcessAlive } from '@/server/jobActivity';
 import { getTrainingFolder } from '@/server/settings';
 
 // What the engine job writes to <job folder>/engine.json when its server is up.
@@ -23,15 +24,6 @@ export interface EngineHandle {
   status: string;
   endpoint: EngineEndpoint | null;
 }
-
-const isProcessAlive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e: any) {
-    return e?.code === 'EPERM';
-  }
-};
 
 const readEndpoint = (jobFolder: string): EngineEndpoint | null => {
   try {

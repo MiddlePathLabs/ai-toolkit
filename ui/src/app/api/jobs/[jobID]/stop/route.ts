@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import prisma from '@/server/prisma';
+import { isProcessAlive } from '@/server/jobActivity';
 import { exec } from 'child_process';
 import { promisify } from 'util';
 
@@ -10,16 +11,6 @@ const isWindows = process.platform === 'win32';
 // -> on_error -> final DB write) before we assume it is hung and force-kill it.
 const GRACEFUL_STOP_TIMEOUT_MS = 60_000;
 const BACKSTOP_POLL_MS = 2_000;
-
-const isProcessAlive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e: any) {
-    // EPERM means it exists but belongs to someone else, which still counts.
-    return e?.code === 'EPERM';
-  }
-};
 
 // Windows: the trainer's stop watcher sees the `stop` flag and raises SIGINT
 // inside the process, so the graceful path runs without us sending anything.

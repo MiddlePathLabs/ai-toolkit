@@ -22,7 +22,7 @@ This project uses [`next/font`](https://nextjs.org/docs/app/building-your-applic
 
 ## Editing and starting jobs
 
-Stop a running or stopping job before editing it, or clone it to save a separate config. Starting Generate while its engine is already active leaves that engine alone.
+Wait for a running or stopping job to exit before editing it, or clone it to save a separate config. Generate leaves an active inference engine alone, even if its job row already says **Stopped** while the process exits.
 
 The simple dataset picker keeps `folder_path` and an existing `dataset_path` in sync. In advanced YAML, keep one key or set both to the same path; the UI rejects conflicting paths instead of choosing one.
 

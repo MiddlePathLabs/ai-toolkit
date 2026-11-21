@@ -16,6 +16,8 @@ import {
 import startJob, { type StartJobStore } from '../cron/actions/startJob';
 import { NextRequest } from 'next/server';
 import { GET as queueStart } from '../src/app/api/queue/[queueID]/start/route';
+import { GET as requestJobStart } from '../src/app/api/jobs/[jobID]/start/route';
+import { POST as saveJob } from '../src/app/api/jobs/route';
 import prisma from '../src/server/prisma';
 import type { JobConfig } from '../src/types';
 import {
@@ -641,4 +643,43 @@ test('a config changed during admission is left queued for revalidation', async 
     },
   });
   assert.equal(current.status, 'queued');
+});
+
+test('a stopped job whose process is still alive cannot be edited or requeued', async () => {
+  const job = {
+    id: 'engine-shutting-down',
+    name: 'inference_engine_gpu0',
+    status: 'stopped',
+    pid: process.pid,
+    gpu_ids: '0',
+    job_config: JSON.stringify({ config: { process: [{ type: 'InferenceEngine' }] } }),
+  } as Job;
+  // These routes only await the delegate methods; no Prisma-specific promise methods are needed.
+  const delegate = prisma.job as unknown as {
+    findUnique: () => Promise<Job>;
+    updateManyAndReturn: () => Promise<unknown>;
+    aggregate: () => Promise<unknown>;
+  };
+  const { findUnique, updateManyAndReturn, aggregate } = delegate;
+  try {
+    delegate.findUnique = async () => job;
+    delegate.updateManyAndReturn = () => assert.fail('saved a live job');
+    delegate.aggregate = () => assert.fail('attempted to queue a live job');
+
+    const save = await saveJob(new Request('http://localhost/api/jobs', {
+      method: 'POST',
+      body: JSON.stringify({ id: job.id, name: job.name, gpu_ids: job.gpu_ids, job_config: JSON.parse(job.job_config) }),
+    }));
+    const start = await requestJobStart(new NextRequest(`http://localhost/api/jobs/${job.id}/start`), {
+      params: Promise.resolve({ jobID: job.id }),
+    });
+    for (const response of [save, start]) {
+      assert.equal(response.status, 409);
+      assert.equal((await response.json()).code, 'job_running');
+    }
+  } finally {
+    delegate.findUnique = findUnique;
+    delegate.updateManyAndReturn = updateManyAndReturn;
+    delegate.aggregate = aggregate;
+  }
 });

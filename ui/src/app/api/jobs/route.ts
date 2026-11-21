@@ -4,6 +4,7 @@ import { isMac } from '@/helpers/basic';
 import { resetProcessNameTags } from '@/helpers/nameTag';
 import { datasetPathDiagnostic } from '@/helpers/datasetPaths';
 import { cached } from '@/server/apiCache';
+import { isJobActive } from '@/server/jobActivity';
 import { parseRawYaml, runAdmission, shouldRunTrainingAdmission, AdmissionUnavailableError } from '@/server/admission';
 
 const invalidRawYamlResponse = (message: string, line: number) =>
@@ -25,6 +26,16 @@ const invalidRawYamlResponse = (message: string, line: number) =>
     },
     { status: 422 },
   );
+
+const activeJobEditConflict = () =>
+  NextResponse.json(
+    {
+      error: 'This job is running or stopping. Wait for it to exit before editing, or clone it instead.',
+      code: 'job_running',
+    },
+    { status: 409 },
+  );
+
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const id = searchParams.get('id');
@@ -109,8 +120,12 @@ export async function POST(request: Request) {
     if ('job_type' in body) extra['job_type'] = body.job_type;
 
     if (id) {
+      const existing = await prisma.job.findUnique({ where: { id }, select: { status: true, pid: true } });
+      if (!existing) return NextResponse.json({ error: 'Job not found' }, { status: 404 });
+      if (isJobActive(existing)) return activeJobEditConflict();
+
       const [training] = await prisma.job.updateManyAndReturn({
-        where: { id, status: { notIn: ['running', 'stopping'] } },
+        where: { id, status: existing.status, pid: existing.pid },
         data: {
           name,
           gpu_ids,
@@ -118,17 +133,7 @@ export async function POST(request: Request) {
           ...extra,
         },
       });
-      if (!training) {
-        const existing = await prisma.job.findUnique({ where: { id }, select: { id: true } });
-        if (!existing) return NextResponse.json({ error: 'Job not found' }, { status: 404 });
-        return NextResponse.json(
-          {
-            error: 'This job was running or stopping when you tried to save. Stop it before editing, or clone it instead.',
-            code: 'job_running',
-          },
-          { status: 409 },
-        );
-      }
+      if (!training) return activeJobEditConflict();
       return NextResponse.json(training);
     }
 
