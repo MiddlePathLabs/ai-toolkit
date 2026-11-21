@@ -136,7 +136,8 @@ export default function TrainingForm() {
       setJobConfig((prev: JobConfig) => {
         let updated = prev;
         for (let i = 0; i < prev.config.process[0].datasets.length; i++) {
-          if (prev.config.process[0].datasets[i].folder_path === defaultDatasetPath) {
+          const dataset = prev.config.process[0].datasets[i];
+          if (dataset.folder_path === defaultDatasetPath && dataset.dataset_path == null) {
             updated = setNestedValue(updated, datasetOptions[0].value, `config.process[0].datasets[${i}].folder_path`);
           }
         }
@@ -228,7 +229,8 @@ export default function TrainingForm() {
         else router.push(`/jobs/${res.data.id}`);
       })
       .catch(error => {
-        if (error.response?.status === 409) alert('Training name already exists. Please choose a different name.');
+        if (error.response?.data?.code === 'job_running') alert(error.response.data.error);
+        else if (error.response?.status === 409) alert('Training name already exists. Please choose a different name.');
         else alert(formatAdmissionError(error));
         setStatus('error');
       })

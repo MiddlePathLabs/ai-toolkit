@@ -4,6 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import test from 'node:test';
 import YAML from 'yaml';
+import type { Job } from '@prisma/client';
 import {
   AdmissionUnavailableError,
   parseRawYaml,
@@ -577,6 +578,7 @@ test('unavailable launch is persisted as a visible queued job error', async () =
     name: 'unavailable',
     job_config: JSON.stringify({ config: { process: [{ type: 'diffusion_trainer' }] } }),
     status: 'queued',
+    gpu_ids: '0',
   };
   const store = {
     job: {
@@ -584,9 +586,6 @@ test('unavailable launch is persisted as a visible queued job error', async () =
       updateMany: async (args: unknown) => {
         updates.push(args);
         return { count: 1 };
-      },
-      update: async () => {
-        throw new Error('launch mutation must not run when admission is unavailable');
       },
     },
   } as unknown as StartJobStore;
@@ -603,10 +602,43 @@ test('unavailable launch is persisted as a visible queued job error', async () =
     where: { id: string; status: string };
     data: Record<string, unknown>;
   };
-  assert.deepEqual(update.where, { id: 'job-unavailable', status: 'queued' });
+  assert.equal(update.where.id, fakeJob.id);
+  assert.equal(update.where.status, 'queued');
   assert.equal(update.data.status, 'error');
   assert.equal(update.data.pid, null);
   assert.match(String(update.data.info), /Canonical admission is unavailable/);
   assert.equal('stop' in update.data, false);
   assert.equal('return_to_queue' in update.data, false);
+});
+
+test('a config changed during admission is left queued for revalidation', async () => {
+  const before = {
+    id: 'job-edited-during-admission',
+    name: 'training',
+    gpu_ids: '0',
+    status: 'queued',
+    job_config: JSON.stringify({ config: { process: [{ type: 'diffusion_trainer', train: { steps: 10 } }] } }),
+  };
+  let current = before;
+  await startJob(before.id, {
+    store: {
+      job: {
+        findUnique: async () => before as Job,
+        updateMany: async args => {
+          const { where } = args as { where: Partial<typeof before> };
+          const eligible = Object.entries(where).every(([key, value]) => current[key as keyof typeof current] === value);
+          assert.equal(eligible, false, 'a worker must not claim a snapshot that admission did not validate');
+          return { count: 0 };
+        },
+      },
+    },
+    admissionRunner: async () => {
+      current = {
+        ...before,
+        job_config: JSON.stringify({ config: { process: [{ type: 'diffusion_trainer', train: { steps: 20 } }] } }),
+      };
+      return { valid: true, diagnostics: [], deferred: [] };
+    },
+  });
+  assert.equal(current.status, 'queued');
 });

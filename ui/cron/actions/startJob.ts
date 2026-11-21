@@ -17,7 +17,6 @@ export interface StartJobStore {
   job: {
     findUnique: (args: unknown) => Promise<Job | null>;
     updateMany: (args: unknown) => Promise<{ count: number }>;
-    update: (args: unknown) => Promise<unknown>;
   };
 }
 
@@ -212,17 +211,26 @@ const formatStoredAdmissionFailure = (failure: { body: Record<string, unknown> }
     : 'Canonical admission rejected this configuration.';
 };
 
+// Only claim or fail the queued snapshot that passed through admission.
+const queuedSnapshot = (job: Job) => ({
+  id: job.id,
+  status: 'queued',
+  job_config: job.job_config,
+  name: job.name,
+  gpu_ids: job.gpu_ids,
+});
+
 const markQueuedJobFailed = async (
   store: StartJobStore,
-  jobID: string,
+  job: Job,
   message: string,
 ): Promise<void> => {
   const result = await store.job.updateMany({
-    where: { id: jobID, status: 'queued' },
+    where: queuedSnapshot(job),
     data: { status: 'error', info: message, pid: null },
   });
   if (result.count === 0) {
-    console.error(`Job ${jobID} was no longer queued when its launch failure was recorded`);
+    console.error(`Queued job ${job.id} changed before its launch failure was recorded`);
   }
 };
 
@@ -471,6 +479,7 @@ export default async function startJob(
     console.error(`Job with ID ${jobID} not found`);
     return;
   }
+  if (job.status !== 'queued') return;
   const admissionFailure = await validateStoredConfigBeforeMutation(job.job_config, {
     source: 'worker',
     runner: dependencies.admissionRunner,
@@ -482,12 +491,12 @@ export default async function startJob(
       admissionFailure.status === 422
         ? `Canonical admission rejected job ${jobID}:\n${details}`
         : `Job ${jobID} launch blocked: ${details}`;
-    await markQueuedJobFailed(store, jobID, message);
+    await markQueuedJobFailed(store, job, message);
     return;
   }
 
-  await store.job.update({
-    where: { id: jobID },
+  const claim = await store.job.updateMany({
+    where: queuedSnapshot(job),
     data: {
       status: 'running',
       stop: false,
@@ -496,6 +505,7 @@ export default async function startJob(
       info: 'Starting job...',
     },
   });
+  if (claim.count === 0) return; // The next queue poll can validate the new snapshot.
   // start and watch the job asynchronously so the cron can continue
   startAndWatchJob(job);
 }

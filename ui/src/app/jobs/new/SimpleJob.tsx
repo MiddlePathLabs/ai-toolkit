@@ -2760,8 +2760,17 @@ export default function SimpleJob({
                     <div>
                       <SelectInput
                         label="Target Dataset"
-                        value={dataset.folder_path}
-                        onChange={value => setJobConfig(value, `config.process[0].datasets[${i}].folder_path`)}
+                        value={dataset.folder_path ?? dataset.dataset_path ?? ''}
+                        onChange={value =>
+                          setJobConfig(
+                            {
+                              ...dataset,
+                              folder_path: value,
+                              ...(dataset.dataset_path == null ? {} : { dataset_path: value }),
+                            },
+                            `config.process[0].datasets[${i}]`,
+                          )
+                        }
                         options={datasetOptions}
                       />
                       <SelectInput

@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import prisma from '@/server/prisma';
 import { validateStoredConfigBeforeMutation } from '@/server/admission';
+
+const activeJobConflict = () =>
+  NextResponse.json({ error: 'This job is already running or stopping.', code: 'job_running' }, { status: 409 });
+
 export async function GET(request: NextRequest, { params }: { params: Promise<{ jobID: string }> }) {
   const { jobID } = await params;
 
@@ -11,6 +15,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   if (!job) {
     return NextResponse.json({ error: 'Job not found' }, { status: 404 });
   }
+  if (job.status === 'running' || job.status === 'stopping') return activeJobConflict();
 
   const failure = await validateStoredConfigBeforeMutation(job.job_config, { source: 'api' });
   if (failure) return NextResponse.json(failure.body, { status: failure.status });
@@ -22,11 +27,6 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     },
   });
   const newQueuePosition = (highestQueuePosition._max.queue_position || 0) + 1000;
-
-  await prisma.job.update({
-    where: { id: jobID },
-    data: { queue_position: newQueuePosition },
-  });
 
   // make sure the queue is running
   const queue = await prisma.queue.findFirst({
@@ -45,9 +45,10 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     });
   }
 
-  await prisma.job.update({
-    where: { id: jobID },
+  const queued = await prisma.job.updateMany({
+    where: { id: jobID, status: { notIn: ['running', 'stopping'] } },
     data: {
+      queue_position: newQueuePosition,
       status: 'queued',
       stop: false,
       return_to_queue: false,
@@ -55,6 +56,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       info: 'Job queued',
     },
   });
+  if (queued.count === 0) return activeJobConflict();
 
   // Return the response immediately
   return NextResponse.json(job);

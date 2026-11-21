@@ -1,5 +1,6 @@
 import os
 import sys
+from tempfile import TemporaryFile
 from dotenv import load_dotenv
 # Load the .env file if it exists
 load_dotenv()
@@ -7,6 +8,24 @@ os.environ["HF_XET_HIGH_PERFORMANCE"] = os.getenv("HF_XET_HIGH_PERFORMANCE", "1"
 os.environ["HF_HUB_DISABLE_XET"] = os.getenv("HF_HUB_DISABLE_XET", "0")
 os.environ["NO_ALBUMENTATIONS_UPDATE"] = "1"
 os.environ["OPENCV_FFMPEG_LOGLEVEL"] = "-8"
+# Prefer repo-local compiler caches for sandboxed runs. In read-only checkouts,
+# leave unset variables to the compiler libraries; explicit overrides still win.
+_repo_temp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "temp")
+for _cache_var, _cache_name in (
+    ("TRITON_CACHE_DIR", "triton_cache"),
+    ("TORCHINDUCTOR_CACHE_DIR", "torchinductor_cache"),
+):
+    if _cache_var in os.environ:
+        continue
+    _cache_dir = os.path.join(_repo_temp, _cache_name)
+    try:
+        os.makedirs(_cache_dir, exist_ok=True)
+        # An existing directory can still deny file creation, notably on Windows.
+        with TemporaryFile(dir=_cache_dir):
+            pass
+    except OSError:
+        continue
+    os.environ[_cache_var] = _cache_dir
 seed = None
 if "SEED" in os.environ:
     try:

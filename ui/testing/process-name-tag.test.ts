@@ -67,3 +67,5 @@ test('leaves processes without a name key and configs without a process array al
 
   assert.equal(resetProcessNameTags(undefined as any), undefined);
 });
+
+export {};

@@ -161,7 +161,9 @@ export const CaptionDatasetModal: React.FC = () => {
         handleClose();
       })
       .catch(error => {
-        if (error.response?.status === 409) {
+        if (error.response?.data?.code === 'job_running') {
+          alert(error.response.data.error);
+        } else if (error.response?.status === 409) {
           alert('A caption job for this dataset already exists. Please check your jobs list.');
         } else {
           alert('Failed to save job. Please try again.');

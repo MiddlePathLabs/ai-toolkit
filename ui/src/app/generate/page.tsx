@@ -3,6 +3,8 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { Button } from '@headlessui/react';
+import { isAxiosError } from 'axios';
+import type { Job } from '@prisma/client';
 import {
   ChevronDown,
   ChevronLeft,
@@ -204,9 +206,9 @@ function GeneratePageInner() {
       const gpu = isMac() ? 'mps' : gpuId;
       const name = `inference_engine_gpu${gpu}`;
       const existing = await apiClient
-        .get('/api/jobs', { params: { job_type: 'inference' } })
+        .get<{ jobs: Job[] }>('/api/jobs', { params: { job_type: 'inference' } })
         .then(r => r.data.jobs || []);
-      const match = existing.find((j: any) => j.name === name);
+      const match = existing.find(job => job.name === name);
       const res = await apiClient.post('/api/jobs', {
         id: match ? match.id : null,
         name,
@@ -217,8 +219,11 @@ function GeneratePageInner() {
       await startJob(res.data.id);
       await startQueue(gpu);
       setStartingJobId(res.data.id);
-    } catch (e: any) {
-      alert(`Failed to start the engine: ${e?.response?.data?.error || e?.message || e}`);
+    } catch (error) {
+      const response = isAxiosError<{ code?: string; error?: string }>(error) ? error.response : undefined;
+      // Follow the active engine through polling instead of requeueing it.
+      if (response?.status === 409 && response.data?.code === 'job_running') return;
+      alert(`Failed to start the engine: ${response?.data?.error || (error instanceof Error ? error.message : error)}`);
     } finally {
       setEngineBusy(false);
     }

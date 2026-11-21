@@ -20,6 +20,14 @@ You can start editing the page by modifying `app/page.tsx`. The page auto-update
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
 
+## Editing and starting jobs
+
+Stop a running or stopping job before editing it, or clone it to save a separate config. Starting Generate while its engine is already active leaves that engine alone.
+
+The simple dataset picker keeps `folder_path` and an existing `dataset_path` in sync. In advanced YAML, keep one key or set both to the same path; the UI rejects conflicting paths instead of choosing one.
+
+The launcher prefers writable compiler caches under `temp/` in the checkout. If a cache directory is not writable, its library uses its normal default. Set `TRITON_CACHE_DIR` or `TORCHINDUCTOR_CACHE_DIR` to override either location.
+
 ## Sample matrix
 
 The job's **Samples** tab keeps one column per configured sample and orders rows by training step. Raw-weight samples (`raw_weights: true`) stay in their configured columns alongside EMA samples. Missing or deleted samples leave empty cells instead of shifting the remaining columns.

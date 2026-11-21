@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import prisma from '@/server/prisma';
 import { isMac } from '@/helpers/basic';
 import { resetProcessNameTags } from '@/helpers/nameTag';
+import { datasetPathDiagnostic } from '@/helpers/datasetPaths';
 import { cached } from '@/server/apiCache';
 import { parseRawYaml, runAdmission, shouldRunTrainingAdmission, AdmissionUnavailableError } from '@/server/admission';
 
@@ -92,6 +93,8 @@ export async function POST(request: Request) {
     // trainer load) so a renamed clone/edit/import cannot carry a stale process
     // name that redirects trainer output into the source job's folder.
     configToPersist = resetProcessNameTags(configToPersist);
+    const pathConflict = datasetPathDiagnostic(configToPersist);
+    if (pathConflict) return NextResponse.json(pathConflict, { status: 422 });
 
     if (shouldRunTrainingAdmission(configToPersist)) {
       const admission = await runAdmission(configToPersist, 'api');
@@ -106,8 +109,8 @@ export async function POST(request: Request) {
     if ('job_type' in body) extra['job_type'] = body.job_type;
 
     if (id) {
-      const training = await prisma.job.update({
-        where: { id },
+      const [training] = await prisma.job.updateManyAndReturn({
+        where: { id, status: { notIn: ['running', 'stopping'] } },
         data: {
           name,
           gpu_ids,
@@ -115,6 +118,17 @@ export async function POST(request: Request) {
           ...extra,
         },
       });
+      if (!training) {
+        const existing = await prisma.job.findUnique({ where: { id }, select: { id: true } });
+        if (!existing) return NextResponse.json({ error: 'Job not found' }, { status: 404 });
+        return NextResponse.json(
+          {
+            error: 'This job was running or stopping when you tried to save. Stop it before editing, or clone it instead.',
+            code: 'job_running',
+          },
+          { status: 409 },
+        );
+      }
       return NextResponse.json(training);
     }
 
