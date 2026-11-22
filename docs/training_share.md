@@ -6,6 +6,11 @@ LoRA, and the lead merges the two weight changes every round — the Fizgig v8.9
 folder. No NCCL, no DDP: the merge is `lead_weights + helper_delta` in fp32, both
 sides having started the round from an identical snapshot.
 
+> **From the UI:** pick a **Second GPU** in the job's Job card and set it to
+> *Training helper* (or *Helper + previews*). The job then starts and stops the helper
+> itself, with an adaptive split and catch-up on. See `docs/second_gpu_companion.md`. The
+> manual two-config runbook below still works for CLI runs.
+
 ## When to use it
 
 Two comparable GPUs and a run you want finished sooner. Measured on this box

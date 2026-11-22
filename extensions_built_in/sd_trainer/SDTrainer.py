@@ -808,6 +808,36 @@ class SDTrainer(BaseSDTrainProcess):
         else:
             self.subject_mask_config = None
 
+        # second-GPU companion (toolkit/companion.py): on the lead a
+        # `companion` block; on the companion process a `companion_worker`
+        # block written by the lead
+        from toolkit.companion import CompanionConfig, CompanionWorkerConfig, lead_share_block, start_lead_watchdog
+
+        _companion_raw = self.get_conf('companion', None)
+        if _companion_raw:
+            _companion_cfg = CompanionConfig(**_companion_raw)
+            self._companion_cfg = _companion_cfg if _companion_cfg.enabled else None
+            _visible = os.environ.get('CUDA_VISIBLE_DEVICES', '').strip()
+            if (self._companion_cfg is not None and _visible
+                    and self._companion_cfg.gpu in [v.strip() for v in _visible.split(',')]):
+                # fail before the model loads, not after
+                raise ValueError(
+                    f"companion.gpu {self._companion_cfg.gpu} is the GPU this job trains on; "
+                    f"pick a different Second GPU"
+                )
+        _worker_raw = self.get_conf('companion_worker', None)
+        if _worker_raw:
+            self._companion_worker = CompanionWorkerConfig(**_worker_raw)
+            start_lead_watchdog(self._companion_worker.lead_pid, log=print_acc)
+        if self._companion_cfg is not None and self._companion_cfg.trains:
+            _manual_share = self.get_conf('share', None) or {}
+            if _manual_share.get('enabled'):
+                raise ValueError(
+                    "companion helper mode starts its own training share; remove the manual "
+                    "`share` block (or set companion.mode to 'off' or 'previews')"
+                )
+            self.config['share'] = lead_share_block(self._companion_cfg, self.save_root)
+
         _share_raw = self.get_conf('share', None)
         if _share_raw is not None:
             self.share_config: Optional[ShareConfig] = ShareConfig(**_share_raw)
@@ -817,9 +847,12 @@ class SDTrainer(BaseSDTrainProcess):
             from toolkit.training_share import validate_share_setup
 
             validate_share_setup(self.share_config, self.train_config, self.datasets_reg is not None)
-            if self.share_config.role == 'helper':
+            _renders_for_lead = self._companion_worker is not None and self._companion_worker.renders
+            if self.share_config.role == 'helper' and not _renders_for_lead:
                 # the helper's samples would come from a half-trained trajectory;
                 # only the lead's checkpoints and samples are the run's artifacts
+                # (a helper_previews companion renders the LEAD's weights, from
+                # the preview queue, so it keeps its sample prompt cache)
                 if not self.train_config.disable_sampling:
                     self.train_config.disable_sampling = True
                     print_acc("[share] helper role: sampling disabled")

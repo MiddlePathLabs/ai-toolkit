@@ -62,6 +62,7 @@ RULE_QWEN_LOW_VRAM_AUX = "admission.qwen_low_vram_auxiliary"
 RULE_QWEN_RGBA_ANCHOR = "admission.qwen_rgba_vae_anchor"
 RULE_TEXT_CACHE_MIX = "admission.mixed_text_cache"
 RULE_LATENT_CACHE_AUGMENT = "admission.latent_cache_augmentation"
+RULE_COMPANION = "admission.second_gpu_companion"
 RULE_VAE_ANCHOR = "admission.vae_anchor_backend"
 RULE_PREVIEW_LORA = "admission.preview_lora"
 RULE_LEGACY_FACE_ID = "admission.legacy_face_id_keys"
@@ -445,6 +446,91 @@ def _validate_perceptual_compat(process: Mapping[str, Any], p: str, collector: _
     return report.process
 
 
+def _validate_companion(
+    process: Mapping[str, Any], p: str, train: Mapping[str, Any],
+    network_raw: Any, embedding_raw: Any, adapter_raw: Any, collector: _Collector,
+) -> None:
+    """Second-GPU companion (toolkit/companion.py): reject combinations the
+    runtime would refuse, so the job fails in the UI rather than in the log."""
+    companion = _mapping(process.get("companion"))
+    mode = str(companion.get("mode", "off") or "off").lower()
+    if mode == "off":
+        return
+    field = f"{p}.companion"
+    if mode not in {"helper", "previews", "helper_previews"}:
+        collector.add(
+            RULE_COMPANION, [f"{field}.mode"], f"Unknown second-GPU mode {mode!r}.",
+            "Use companion.mode: off, helper, previews, or helper_previews.",
+        )
+        return
+    gpu = str(companion.get("gpu", "") or "").strip()
+    if not gpu or "," in gpu:
+        collector.add(
+            RULE_COMPANION, [f"{field}.gpu"],
+            "The second-GPU companion needs exactly one GPU index.",
+            "Pick the second GPU in the Second GPU card.",
+        )
+    if mode in {"helper", "helper_previews"}:
+        share = _mapping(process.get("share"))
+        if _bool(share.get("enabled"), False):
+            collector.add(
+                RULE_COMPANION, [f"{p}.share", f"{field}.mode"],
+                "A manual training-share block conflicts with the second-GPU training helper.",
+                "Remove the share block; the training helper sets up its own share.",
+            )
+        try:
+            frac = float(companion.get("frac", 0.5))
+        except (TypeError, ValueError):
+            frac = -1.0
+        if not 0.0 < frac < 1.0:
+            collector.add(
+                RULE_COMPANION, [f"{field}.frac"],
+                "The training helper's share must be between 0 and 1.",
+                "Set the helper share to a value like 0.5.",
+            )
+        for key, label in (("batch_size", "Batch Size"),
+                           ("gradient_accumulation", "Gradient Accumulation"),
+                           ("gradient_accumulation_steps", "Gradient Accumulation Steps")):
+            if _integer(train.get(key, 1), 1) != 1:
+                collector.add(
+                    RULE_COMPANION, [f"{p}.train.{key}", f"{field}.mode"],
+                    f"The training helper needs train.{key} 1 (each side trains whole steps of one item).",
+                    f"Set {label} to 1, or use the second GPU for previews only.",
+                )
+        if _bool(_mapping(train.get("ema_config")).get("use_ema"), False):
+            collector.add(
+                RULE_COMPANION, [f"{p}.train.ema_config.use_ema", f"{field}.mode"],
+                "The training helper does not merge EMA weights.",
+                "Turn EMA off, or use the second GPU for previews only.",
+            )
+        if _list(process.get("datasets_reg")):
+            collector.add(
+                RULE_COMPANION, [f"{p}.datasets_reg", f"{field}.mode"],
+                "The training helper does not support regularization datasets.",
+                "Remove the regularization datasets, or use the second GPU for previews only.",
+            )
+    if mode in {"previews", "helper_previews"}:
+        if network_raw is None:
+            collector.add(
+                RULE_COMPANION, [f"{p}.network", f"{field}.mode"],
+                "Preview offload ships the trained LoRA/LoKr to the second GPU; this job has no network.",
+                "Train a LoRA/LoKr, or use the second GPU as a training helper only.",
+            )
+        if embedding_raw is not None or adapter_raw is not None:
+            collector.add(
+                RULE_COMPANION, [f"{p}.embedding", f"{p}.adapter", f"{field}.mode"],
+                "Preview offload does not ship trained embeddings or adapters yet.",
+                "Use the second GPU as a training helper only for this job.",
+            )
+        if _bool(train.get("disable_sampling"), False):
+            collector.add(
+                RULE_COMPANION, [f"{p}.train.disable_sampling", f"{field}.mode"],
+                "Sampling is disabled, so there are no previews to offload.",
+                "Enable sampling, or set the second GPU to Training helper or Off.",
+                severity="warning",
+            )
+
+
 def _validate_process(process: Mapping[str, Any], process_index: int, collector: _Collector) -> dict[str, Any]:
     p = f"config.process[{process_index}]"
     process = _validate_perceptual_compat(process, p, collector)
@@ -476,6 +562,7 @@ def _validate_process(process: Mapping[str, Any], process_index: int, collector:
     krea = _is_krea(base)
     qwen21 = _is_qwen21(base)
     flow = _is_flow(base, train)
+    _validate_companion(process, p, train, network_raw, embedding_raw, adapter_raw, collector)
     resume_mode = train.get("resume_mode", "auto")
     if resume_mode not in {"auto", "continue", "exact", "weights_only"}:
         collector.add(

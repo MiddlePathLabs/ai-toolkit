@@ -1708,6 +1708,10 @@ class ShareConfig:
         # misses it trains solo but keeps letting a returning helper rejoin.
         # False restores the fail-fast behavior.
         self.catch_up: bool = bool(kwargs.get('catch_up', True))
+        # wait_for_join (set by the GUI companion launcher): the lead trains
+        # solo, without waiting on deltas, until the helper announces it has
+        # loaded its model -- the helper is started after the lead's setup
+        self.wait_for_join: bool = bool(kwargs.get('wait_for_join', False))
 
         if not self.enabled:
             return

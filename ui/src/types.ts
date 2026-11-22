@@ -499,8 +499,22 @@ export interface IdentityIsolationConfig {
   subjects?: IdentityIsolationSubject[];
 }
 
+// Second-GPU companion (toolkit/companion.py): one extra process the job
+// starts on another GPU. 'helper' trains part of every round (training
+// share), 'previews' renders the sample rounds, 'helper_previews' does both.
+export type CompanionMode = 'off' | 'helper' | 'previews' | 'helper_previews';
+
+export interface CompanionConfig {
+  mode: CompanionMode;
+  gpu: string;
+  // helper modes: the helper's starting share of each round (adapts after)
+  frac?: number;
+}
+
 export interface ProcessConfig {
   type: string;
+  // Process-level: consumed via get_conf('companion') on the training job.
+  companion?: CompanionConfig;
   sqlite_db_path?: string;
   training_folder: string;
   performance_log_every: number;

@@ -2,6 +2,11 @@ import prisma from '../prisma';
 
 import { Job, Queue } from '@prisma/client';
 import startJob from './startJob';
+import { gpusUsedBy, overlaps, splitGpuIds } from '../companionGpu';
+
+// Jobs waiting on a GPU held by another job's second-GPU companion; logged
+// once per wait instead of every poll.
+const waitingForCompanionGpu = new Set<string>();
 
 export default async function processQueue() {
   const queues: Queue[] = await prisma.queue.findMany({
@@ -32,15 +37,17 @@ export default async function processQueue() {
       }
     }
     if (queue.is_running) {
-      // first see if one is already running, status of running or stopping
-      const runningJob: Job | null = await prisma.job.findFirst({
+      // a GPU is busy while any running job trains on it OR runs its
+      // second-GPU companion on it
+      const activeJobs: Job[] = await prisma.job.findMany({
         where: {
           status: { in: ['running', 'stopping'] },
-          gpu_ids: queue.gpu_ids,
         },
       });
+      const queueGpus = splitGpuIds(queue.gpu_ids);
+      const busy = activeJobs.some(job => job.gpu_ids === queue.gpu_ids || overlaps(gpusUsedBy(job), queueGpus));
 
-      if (runningJob) {
+      if (busy) {
         // already running, nothing to do
         continue; // skip to next queue
       } else {
@@ -55,6 +62,23 @@ export default async function processQueue() {
           },
         });
         if (nextJob) {
+          // its companion GPU must be free too (no job training or helping there)
+          const needed = gpusUsedBy(nextJob);
+          const blocker = activeJobs.find(job => overlaps(gpusUsedBy(job), needed));
+          if (blocker) {
+            if (!waitingForCompanionGpu.has(nextJob.id)) {
+              waitingForCompanionGpu.add(nextJob.id);
+              console.log(
+                `Job ${nextJob.id} waits: its second GPU is in use by job ${blocker.id} (GPU(s) ${[...gpusUsedBy(blocker)].join(',')})`,
+              );
+              await prisma.job.updateMany({
+                where: { id: nextJob.id, status: 'queued' },
+                data: { info: 'Waiting for the second GPU to be free' },
+              });
+            }
+            continue;
+          }
+          waitingForCompanionGpu.delete(nextJob.id);
           console.log(`Starting job ${nextJob.id} on GPU(s) ${nextJob.gpu_ids}`);
           await startJob(nextJob.id);
         } else {

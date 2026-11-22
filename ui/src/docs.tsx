@@ -22,6 +22,44 @@ const docs: { [key: string]: ConfigDoc } = {
       </>
     ),
   },
+  'config.process[0].companion.gpu': {
+    title: 'Second GPU',
+    description: (
+      <>
+        Give this job a second GPU. The job starts an extra process on that GPU and stops it when the job ends. While
+        the job runs, the queue treats the second GPU as busy, so no other job starts on it.
+      </>
+    ),
+  },
+  'config.process[0].companion.mode': {
+    title: 'Use second GPU for',
+    description: (
+      <>
+        <b>Training helper</b>: the second GPU trains part of every round and the two halves are merged (training
+        share), so the run finishes sooner. Requires batch size 1, no gradient accumulation, EMA off and no
+        regularization datasets. Results are close to a single-GPU run but not identical.
+        <br />
+        <br />
+        <b>Previews</b>: the second GPU renders every sample round, so training never pauses to sample. It needs a
+        LoRA/LoKr and enough memory to hold the model for inference.
+        <br />
+        <br />
+        <b>Helper + previews</b>: the helper trains its share and also renders the sample rounds between its own
+        steps. In the round where it renders it trains fewer items, so the main GPU keeps working. This saves less
+        sampling time than Previews mode, but the job also gets the helper's training speed-up.
+      </>
+    ),
+  },
+  'config.process[0].companion.frac': {
+    title: 'Helper share',
+    description: (
+      <>
+        The starting fraction of each round the helper trains. From round two the split adapts to the measured speed of
+        both GPUs, so the slower card gets less. Steps still counts the main GPU's steps: with a 50% share, each step
+        trains about two images in total, so roughly halve Steps to train the same amount as a single-GPU run.
+      </>
+    ),
+  },
   'config.process[0].trigger_word': {
     title: 'Trigger Word',
     description: (

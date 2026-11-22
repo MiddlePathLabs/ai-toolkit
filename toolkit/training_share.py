@@ -53,6 +53,10 @@ START_FILE = "start.safetensors"
 DELTA_FILE = "delta.safetensors"
 JOB_FILE = "job.json"
 FINAL_FILE = "final.json"
+# helper -> lead: "my model is loaded, I am about to adopt your live round".
+# Only consulted by a wait_for_join lead (GUI-launched helper): until it
+# appears the lead trains solo without sitting out delta deadlines.
+READY_FILE = "helper_ready.json"
 
 MIN_DEADLINE_S = 300.0
 # after this many consecutive missed rounds the lead stops sitting out deadlines
@@ -268,7 +272,7 @@ class ShareState:
         self, role: str, share_dir: str, frac: float, seed: int, launch_id: str,
         timeout_s: float = 900.0, log: Callable[[str], None] = print,
         total_steps: int = 0, adaptive: bool = False, frac_center: Optional[float] = None,
-        catch_up: bool = True,
+        catch_up: bool = True, wait_for_join: bool = False,
     ):
         if role not in ("lead", "helper"):
             raise ValueError(f"share role must be 'lead' or 'helper', got {role!r}")
@@ -308,6 +312,21 @@ class ShareState:
         self._owed: Set[str] = set()
         self._excluded: Set[str] = set()
         self._consecutive_missed = 0
+        # wait_for_join: the lead does not block on deltas until the helper has
+        # announced itself (READY_FILE) -- a GUI-launched helper loads its model
+        # while the lead already trains
+        self.wait_for_join = bool(wait_for_join)
+        self._joined = not self.wait_for_join
+        # preview rendering on the helper (companion helper_previews mode):
+        # seconds the helper spent rendering this round (kept out of its
+        # per-step timing) and the lead's estimate of one render pass, used to
+        # shrink the helper's share of the round it renders in
+        self.render_s_this_round = 0.0
+        self.helper_renders = False
+        self._render_s_est: Optional[float] = None
+        self._t_lead: Optional[float] = None
+        self._t_helper: Optional[float] = None
+        self._frac_restore: Optional[float] = None
 
     # ------------------------------------------------------------------ setup
 
@@ -407,7 +426,7 @@ class ShareState:
         if int(job.get("round", -1)) != int(round_no):
             raise ShareProtocolError(f"[share] round {round_no}: job.json is from another round: {job}")
         meta = _load_meta(path)
-        meta = {k: (float(v) if k in ("steps", "seconds") else v) for k, v in meta.items()}
+        meta = {k: (float(v) if k in ("steps", "seconds", "render_s") else v) for k, v in meta.items()}
         return _load_sd(path), meta
 
     def write_delta(self, round_no: int, delta: Dict, seconds: float = 0.0) -> None:
@@ -431,7 +450,8 @@ class ShareState:
         try:
             _save_sd(
                 os.path.join(rd, DELTA_FILE), delta,
-                metadata={"round": int(round_no), "steps": int(self.steps_this_round), "seconds": round(seconds, 1)},
+                metadata={"round": int(round_no), "steps": int(self.steps_this_round), "seconds": round(seconds, 1),
+                          "render_s": round(self.render_s_this_round, 1)},
             )
         except (OSError, SafetensorError):
             if (os.path.exists(os.path.join(rd, JOB_FILE))
@@ -569,7 +589,42 @@ class ShareState:
 
     def deadline_s(self) -> float:
         base = MIN_DEADLINE_S if self._last_round_seconds is None else max(MIN_DEADLINE_S, 3.0 * self._last_round_seconds)
+        if self.helper_renders and self._render_s_est:
+            base += self._render_s_est
         return min(base, self.timeout_s)
+
+    def exclude_time(self, seconds: float) -> None:
+        """Helper: time spent on something other than training this round
+        (rendering previews). Kept out of the delta's ``seconds`` so the
+        adaptive split measures training speed only."""
+        if seconds <= 0:
+            return
+        self.render_s_this_round += float(seconds)
+        if self._round_t0 is not None:
+            self._round_t0 += float(seconds)
+
+    def helper_joined(self) -> bool:
+        """Lead: has the helper announced itself? Always True without wait_for_join."""
+        if self._joined:
+            return True
+        if os.path.exists(os.path.join(self.share_dir, READY_FILE)):
+            self._joined = True
+            # misses while it was loading say nothing about its health
+            self._consecutive_missed = 0
+            self._log(f"[share] round {self.round_no}: helper joined")
+        return self._joined
+
+    def render_round_frac(self) -> Optional[float]:
+        """Lead: the helper's share for a round in which it also renders a
+        preview pass, sized so both sides still finish together:
+        n*t_h + R = (N-n)*t_l  ->  n = (N*t_l - R) / (t_l + t_h).
+        None until both speeds and one render pass have been measured."""
+        if not (self._render_s_est and self._t_lead and self._t_helper and self.keys):
+            return None
+        n_items = len(self.keys)
+        n = (n_items * self._t_lead - self._render_s_est) / (self._t_lead + self._t_helper)
+        n = max(1.0, min(n, self.frac * n_items))
+        return min(n / n_items, self.frac)
 
     # --------------------------------------------------------------- helpers
 
@@ -586,6 +641,7 @@ class ShareState:
         self.round_no = int(round_no)
         self.steps_this_round = 0
         self.delta_written = False
+        self.render_s_this_round = 0.0
         self._round_t0 = time.time()
 
     # ------------------------------------------------------------ hook points
@@ -607,6 +663,9 @@ class ShareState:
             self.running = True
             self._log(f"[share] round 1: lead with {len(self.keys)} items, helper share {self.frac:.0%}")
         else:
+            # announce ourselves before adopting: a wait_for_join lead starts
+            # blocking on our deltas from its next round close
+            _write_json(os.path.join(self.share_dir, READY_FILE), {"pid": os.getpid(), "at": time.time()})
             start, _job = self.wait_start(1)
             if start is None:
                 raise ShareProtocolError("[share] the lead finished before round 1 started")
@@ -637,6 +696,7 @@ class ShareState:
             self._start_sd = start
             self._waiting = False
             self._round_t0 = time.time()
+            self.render_s_this_round = 0.0
             if self.my_target_steps(self.round_no) <= 0:
                 self._log(f"[share] round {self.round_no}: nothing for this side (all excluded) - zero delta")
                 self.write_delta(self.round_no, compute_delta(self._current_sd(), self._start_sd), seconds=0.0)
@@ -684,7 +744,13 @@ class ShareState:
         took = time.time() - (self._round_t0 or time.time())
         if self.role == "lead":
             delta = meta = None
-            if self.catch_up and self._consecutive_missed >= SOLO_AFTER_MISSES:
+            # a round that ran a shrunken helper share (the helper rendered
+            # previews in it) keeps self.frac = that share until it closes;
+            # adaptive smoothing then continues from the regular split
+            base_frac = self._frac_restore if self._frac_restore is not None else self.frac
+            self._frac_restore = None
+            joined = self.helper_joined()
+            if self.catch_up and (self._consecutive_missed >= SOLO_AFTER_MISSES or not joined):
                 # helper presumed gone: don't sit out another deadline. A delta
                 # that arrived while we trained is still used, and the helper
                 # rejoins for the next round.
@@ -709,16 +775,22 @@ class ShareState:
                 # rather than extending the run.
                 missed = self.helper_keys(self.round_no)
                 self._owed = set(missed)
-                self._consecutive_missed += 1
                 self._last_round_seconds = took + waited
                 self.combined_done += self.steps_this_round
-                self._log(
-                    f"[share] round {self.round_no}: MISSED ({self.steps_this_round}/{target} steps here, "
-                    f"waited {waited:.0f}s, streak {self._consecutive_missed}) - absorbing "
-                    f"{len(missed)} helper items here next round"
-                    + ("; training solo until the helper delivers a delta"
-                       if self._consecutive_missed >= SOLO_AFTER_MISSES else "")
-                )
+                if not joined:
+                    self._log(
+                        f"[share] round {self.round_no}: helper still loading - trained solo "
+                        f"({self.steps_this_round} steps); its {len(missed)} items move here next round"
+                    )
+                else:
+                    self._consecutive_missed += 1
+                    self._log(
+                        f"[share] round {self.round_no}: MISSED ({self.steps_this_round}/{target} steps here, "
+                        f"waited {waited:.0f}s, streak {self._consecutive_missed}) - absorbing "
+                        f"{len(missed)} helper items here next round"
+                        + ("; training solo until the helper delivers a delta"
+                           if self._consecutive_missed >= SOLO_AFTER_MISSES else "")
+                    )
             else:
                 self._consecutive_missed = 0
                 self._owed = set()   # prior owed items had their absorption round
@@ -731,24 +803,42 @@ class ShareState:
                     f"[share] round {self.round_no}: combined ({self.steps_this_round}/{target} steps here, "
                     f"round {took:.0f}s, waited {waited:.0f}s)"
                 )
+                render_s = float(meta.get("render_s") or 0)
+                if render_s > 0:
+                    self._render_s_est = render_s
+                    self._log(f"[share] round {self.round_no}: helper rendered previews ({render_s:.0f}s)")
+                if took > 0 and self.steps_this_round and helper_steps and float(meta.get("seconds") or 0) > 0:
+                    self._t_lead = took / self.steps_this_round
+                    self._t_helper = float(meta["seconds"]) / helper_steps
                 if (self.adaptive and self.steps_this_round and helper_steps
                         and float(meta.get("seconds") or 0) > 0):
                     # equal wall-clock per round needs the slower card on the
                     # smaller share; re-measure every round, smoothed and banded
-                    t_lead = took / self.steps_this_round
-                    t_helper = float(meta["seconds"]) / helper_steps
-                    new_frac = next_frac(t_lead, t_helper, self.frac, self.frac_center)
-                    if abs(new_frac - self.frac) > 1e-4:
+                    t_lead, t_helper = self._t_lead, self._t_helper
+                    new_frac = next_frac(t_lead, t_helper, base_frac, self.frac_center)
+                    if abs(new_frac - base_frac) > 1e-4:
                         self._log(
-                            f"[share] frac {self.frac:.3f} -> {new_frac:.3f} "
+                            f"[share] frac {base_frac:.3f} -> {new_frac:.3f} "
                             f"(lead {t_lead:.2f} s/it, helper {t_helper:.2f} s/it)"
                         )
-                    self.frac = new_frac
+                    base_frac = new_frac
+            self.frac = base_frac
             self.prune_round(self.round_no)
             if is_last_step:
                 self.write_final()
                 self.running = False
                 return
+            if is_sample_step and self.helper_renders and self.adaptive:
+                # the helper renders this sample pass during the next round:
+                # give it fewer items so the lead does not idle on its delta
+                shrunk = self.render_round_frac()
+                if shrunk is not None and shrunk < self.frac - 1e-4:
+                    self._frac_restore = self.frac
+                    self._log(
+                        f"[share] next round: helper share {self.frac:.3f} -> {shrunk:.3f} "
+                        f"while it renders previews (~{self._render_s_est:.0f}s)"
+                    )
+                    self.frac = shrunk
             nxt = self.round_no + 1
             self.open_round(nxt, self._current_sd())
             self._begin_round(nxt)

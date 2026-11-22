@@ -265,6 +265,32 @@ export default function SimpleJob({
 
   const showGPUSelect = !isMac();
 
+  // Second-GPU companion (toolkit/companion.py)
+  const companion = jobConfig.config.process[0].companion;
+  const companionMode = companion?.mode ?? 'off';
+  const companionGpu = `${companion?.gpu ?? ''}`;
+  const companionTrains = companionMode === 'helper' || companionMode === 'helper_previews';
+  const companionRenders = companionMode === 'previews' || companionMode === 'helper_previews';
+  const secondGpuOptions = (gpuList ?? []).filter((gpu: any) => `${gpu.index}` !== `${gpuIDs}`);
+  const companionNotes: string[] = [];
+  if (companionMode !== 'off') {
+    if (companionGpu === `${gpuIDs}`) {
+      companionNotes.push('The second GPU must differ from the training GPU.');
+    }
+    const train = jobConfig.config.process[0].train as any;
+    if (companionTrains) {
+      if ((train.batch_size ?? 1) !== 1) companionNotes.push('Training helper needs Batch Size 1.');
+      if ((train.gradient_accumulation ?? 1) !== 1 || (train.gradient_accumulation_steps ?? 1) !== 1) {
+        companionNotes.push('Training helper needs Gradient Accumulation 1.');
+      }
+      if (train.ema_config?.use_ema) companionNotes.push('Training helper needs EMA off.');
+    }
+    if (companionRenders) {
+      if (!jobConfig.config.process[0].network) companionNotes.push('Previews offload needs a LoRA/LoKr network.');
+      if (train.disable_sampling) companionNotes.push('Sampling is disabled, so there is nothing to offload.');
+    }
+  }
+
   const validationConfig = jobConfig.config.process[0].train.validation_config;
 
   let numDatasetCols = 4;
@@ -323,6 +349,71 @@ export default function SimpleJob({
                 onChange={value => setGpuIDs(value)}
                 options={gpuList.map((gpu: any) => ({ value: `${gpu.index}`, label: `GPU #${gpu.index}` }))}
               />
+            )}
+            {showGPUSelect && secondGpuOptions.length > 0 && (
+              <>
+                <SelectInput
+                  label="Second GPU"
+                  value={companionMode === 'off' ? '' : companionGpu}
+                  docKey="config.process[0].companion.gpu"
+                  className="pt-2"
+                  onChange={value => {
+                    if (!value) {
+                      setJobConfig(undefined, 'config.process[0].companion');
+                    } else {
+                      setJobConfig(
+                        {
+                          mode: companionMode === 'off' ? 'previews' : companionMode,
+                          gpu: value,
+                          ...(companion?.frac !== undefined ? { frac: companion.frac } : {}),
+                        },
+                        'config.process[0].companion',
+                      );
+                    }
+                  }}
+                  options={[
+                    { value: '', label: 'None' },
+                    ...secondGpuOptions.map((gpu: any) => ({
+                      value: `${gpu.index}`,
+                      label: `GPU #${gpu.index}${gpu.name ? ` - ${gpu.name}` : ''}`,
+                    })),
+                  ]}
+                />
+                {companionMode !== 'off' && (
+                  <>
+                    <SelectInput
+                      label="Use second GPU for"
+                      value={companionMode}
+                      docKey="config.process[0].companion.mode"
+                      className="pt-2"
+                      onChange={value => setJobConfig(value, 'config.process[0].companion.mode')}
+                      options={[
+                        { value: 'previews', label: 'Previews (training never pauses to sample)' },
+                        { value: 'helper', label: 'Training helper (faster training)' },
+                        { value: 'helper_previews', label: 'Helper + previews' },
+                      ]}
+                    />
+                    {companionTrains && (
+                      <NumberInput
+                        label="Helper share"
+                        value={companion?.frac ?? 0.5}
+                        docKey="config.process[0].companion.frac"
+                        className="pt-2"
+                        onChange={value => setJobConfig(value ?? 0.5, 'config.process[0].companion.frac')}
+                        min={0.25}
+                        max={0.75}
+                      />
+                    )}
+                    {companionNotes.length > 0 && (
+                      <div className="pt-2 text-xs text-amber-400 space-y-1">
+                        {companionNotes.map(note => (
+                          <p key={note}>{note}</p>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+              </>
             )}
             {disableSections.includes('trigger_word') ? null : (
               <TextInput

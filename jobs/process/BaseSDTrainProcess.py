@@ -285,6 +285,20 @@ class BaseSDTrainProcess(BaseTrainProcess):
         # two-GPU training share state (toolkit/training_share.py); set up in
         # run() when a share config is present, None otherwise
         self._share = None
+        # second-GPU companion (toolkit/companion.py). On the LEAD:
+        # _companion_cfg is its `companion` block, _companion the running
+        # process and _preview_queue the offload queue when it renders
+        # previews. On the COMPANION: _companion_worker is its
+        # `companion_worker` block. Parsed in SDTrainer.__init__.
+        self._companion_cfg = None
+        self._companion_worker = None
+        self._companion = None
+        self._preview_queue = None
+        self._preview_offload_failed = False
+        self._sampling_final = False
+        self._sample_timestamp_override = None
+        self._sample_folder_override = None
+        self._helper_render_queue = None
         self.dataset_configs: List[DatasetConfig] = []
         self.params = []
         
@@ -430,25 +444,259 @@ class BaseSDTrainProcess(BaseTrainProcess):
         return generate_image_config_list
 
     def sample(self, step=None, is_first=False):
+        if self._previews_offloaded():
+            if self._enqueue_preview(step, is_first):
+                return
+        return self._sample_with_state(step=step, is_first=is_first)
+
+    def _sample_with_state(self, step=None, is_first=False, plan_only=False):
         python_rng_state = random.getstate()
         original_sample_cache = getattr(self.sd, "sample_prompts_cache", None)
         first_cache = getattr(self, "_isolation_first_sample_cache", None)
         if is_first and first_cache is not None:
             self.sd.sample_prompts_cache = first_cache
         try:
-            return self._sample(step=step, is_first=is_first)
+            return self._sample(step=step, is_first=is_first, plan_only=plan_only)
         finally:
             random.setstate(python_rng_state)
             self.sd.sample_prompts_cache = original_sample_cache
 
-    def _sample(self, step=None, is_first=False):
+    # ------------------------------------------------------------------
+    # second-GPU companion (toolkit/companion.py, toolkit/preview_queue.py)
+
+    def _preview_offload_supported(self):
+        """(ok, reason). Offload ships the network's weights; anything else
+        that changes what a preview shows stays on the training GPU."""
+        if self.network is None:
+            return False, "previews offload needs a LoRA/LoKr network (full fine-tunes render locally)"
+        if self.embedding is not None or self.adapter is not None:
+            return False, "previews offload does not ship trained embeddings/adapters yet"
+        if self.ema is not None:
+            for cfg in (self.sample_config, getattr(self, 'first_sample_config', None)):
+                if cfg is not None and any(getattr(s, 'raw_weights', False) for s in (cfg.samples or [])):
+                    return False, "previews offload with EMA cannot render raw_weights sample items"
+        return True, ""
+
+    def _previews_offloaded(self) -> bool:
+        if self._preview_queue is None or self._preview_offload_failed:
+            return False
+        if not self.accelerator.is_main_process:
+            return False
+        reason = None
+        if self._companion is not None and not self._companion.alive():
+            reason = "the companion process is not running"
+        else:
+            failed = self._preview_queue.renderer_failed()
+            if failed:
+                reason = f"the companion reported: {failed}"
+        if reason is not None:
+            self._preview_offload_failed = True
+            if self._share is not None:
+                # no more renders on the helper: stop shrinking its share for them
+                self._share.helper_renders = False
+            print_acc(f"[previews] {reason}; rendering previews on this GPU from now on")
+            return False
+        return True
+
+    def _enqueue_preview(self, step, is_first) -> bool:
+        """Plan the round here (placeholders appear in the UI at once), ship
+        the weights the previews must see, and keep training."""
+        errors = self._preview_queue.flush_writes(timeout_s=0.0)
+        for err in errors:
+            print_acc(f"[previews] could not post a preview job: {err}")
+        timestamp = int(time.time() * 1000)
+        self._sample_timestamp_override = timestamp
+        try:
+            self._sample_with_state(step=step, is_first=is_first, plan_only=True)
+        finally:
+            self._sample_timestamp_override = None
+        from toolkit.preview_queue import snapshot_state_dict
+        with torch.no_grad():
+            if self.ema is not None:
+                self.ema.eval()
+            try:
+                state = snapshot_state_dict(self.network)
+            finally:
+                if self.ema is not None:
+                    self.ema.train()
+        self._preview_queue.enqueue(step, is_first, timestamp, state, final=self._sampling_final)
+        print_acc(f"[previews] step {step}: sample round sent to the companion GPU")
+        return True
+
+    def _start_companion(self):
+        """Lead: start the second-GPU companion (after setup, so the dataset
+        caches it reads are complete)."""
+        cfg = self._companion_cfg
+        if cfg is None or not self.accelerator.is_main_process:
+            return
+        import copy as _copy
+        from toolkit.companion import CompanionProcess, queue_dir, reset_companion_dir
+        from toolkit.preview_queue import PreviewQueue
+
+        visible = os.environ.get('CUDA_VISIBLE_DEVICES', '').strip()
+        if visible and str(cfg.gpu) in [v.strip() for v in visible.split(',')]:
+            raise ValueError(
+                f"companion.gpu {cfg.gpu} is the GPU this job trains on; pick a different GPU"
+            )
+        effective = _copy.copy(cfg)
+        if cfg.renders:
+            ok, reason = self._preview_offload_supported()
+            if not ok or self.train_config.disable_sampling:
+                if self.train_config.disable_sampling:
+                    reason = "sampling is disabled"
+                print_acc(f"[previews] not offloading: {reason}")
+                if cfg.mode == 'previews':
+                    print_acc("[companion] nothing left for the second GPU to do; not starting it")
+                    return
+                effective.mode = 'helper'
+        reset_companion_dir(self.save_root)
+        if effective.renders:
+            self._preview_queue = PreviewQueue(queue_dir(self.save_root), log=print_acc)
+            self._preview_queue.reset(os.path.join(self.save_root, 'samples'))
+        self._companion = CompanionProcess(effective, self.save_root, log=print_acc)
+        self._companion.launch(self.job.raw_config)
+        import atexit
+        atexit.register(self._kill_companion)
+
+    def _finish_companion(self):
+        """Lead, end of run: let the companion finish the queued previews,
+        then stop it."""
+        if self._companion is None:
+            return
+        q = self._preview_queue
+        if q is not None and not self._preview_offload_failed:
+            status_fn = getattr(self, 'update_status', None)
+
+            def _on_wait(n):
+                msg = f"Waiting for the companion GPU to render {n} preview round(s)"
+                print_acc(f"[previews] {msg}")
+                if status_fn is not None:
+                    try:
+                        status_fn("running", msg)
+                    except Exception:
+                        pass
+
+            cfg = self._companion_cfg
+            if not q.wait_drained(cfg.drain_timeout_s, alive=self._companion.alive, on_wait=_on_wait):
+                print_acc("[previews] the companion did not finish every queued preview round; "
+                          "missing previews show as placeholders")
+        if q is not None:
+            q.request_stop()
+        self._companion.stop(grace_s=120.0)
+        self._companion = None
+
+    def _kill_companion(self):
+        if self._companion is not None:
+            try:
+                if self._preview_queue is not None:
+                    self._preview_queue.request_stop()
+                self._companion.stop(grace_s=5.0)
+            except Exception as e:
+                print_acc(f"[companion] stop failed: {e}")
+            self._companion = None
+
+    def on_error(self, e: Exception):
+        self._kill_companion()
+        super().on_error(e)
+
+    def _render_preview_job(self, queue, job, state) -> bool:
+        """Companion: render one queued round with the lead's weights into the
+        lead's samples folder. False when previews can no longer render here."""
+        result = self.network.load_state_dict(state, strict=False)
+        unexpected = getattr(result, 'unexpected_keys', None)
+        if unexpected:
+            print_acc(f"[previews] weights do not match this network ({list(unexpected)[:3]}); skipping")
+            queue.drop(job, self._companion_worker.samples_dir)
+            return True
+        queue.set_status('rendering', step=job.get('step'))
+        self._sample_timestamp_override = job.get('timestamp')
+        t0 = time.time()
+        try:
+            self._sample_with_state(step=job.get('step'), is_first=bool(job.get('is_first')))
+        except Exception as e:
+            print_acc(f"[previews] rendering step {job.get('step')} failed: {e}")
+            traceback.print_exc()
+            if _is_out_of_memory(e):
+                self._previews_disabled_by_oom = True
+        finally:
+            self._sample_timestamp_override = None
+        if getattr(self, '_previews_disabled_by_oom', False):
+            queue.drop(job, self._companion_worker.samples_dir)
+            queue.set_status('failed', reason='ran out of GPU memory while rendering previews')
+            return False
+        queue.finish(job)
+        queue.set_status('ready', done_step=job.get('step'))
+        print_acc(f"[previews] step {job.get('step')}: rendered in {time.time() - t0:.0f}s")
+        return True
+
+    def _run_preview_worker(self):
+        """Companion: render queued rounds until the lead asks us to stop."""
+        from toolkit.preview_queue import PreviewQueue
+
+        w = self._companion_worker
+        queue = PreviewQueue(w.queue_dir, log=print_acc)
+        self._sample_folder_override = w.samples_dir
+        queue.set_status('ready')
+        print_acc("[previews] ready; waiting for sample rounds from the lead")
+        last_beat = time.time()
+        while True:
+            item = queue.take_next(w.samples_dir)
+            if item is None:
+                if queue.stop_requested():
+                    break
+                if time.time() - last_beat > 30:
+                    queue.set_status('ready')
+                    last_beat = time.time()
+                time.sleep(0.5)
+                continue
+            job, state = item
+            if not self._render_preview_job(queue, job, state):
+                print_acc("[previews] stopping; the lead renders the remaining previews itself")
+                return
+            flush()
+        queue.set_status('stopped')
+        print_acc("[previews] lead finished; exiting")
+
+    def _helper_render_pending(self):
+        """Companion in helper_previews mode, at the top of a step: render
+        any queued round, then put this side's training weights back."""
+        w = self._companion_worker
+        if w is None or not w.renders or getattr(self, '_previews_disabled_by_oom', False):
+            return
+        from toolkit.preview_queue import PreviewQueue, snapshot_state_dict
+
+        if self._helper_render_queue is None:
+            self._helper_render_queue = PreviewQueue(w.queue_dir, log=print_acc)
+            self._helper_render_queue.set_status('ready')
+            self._sample_folder_override = w.samples_dir
+        queue = self._helper_render_queue
+        item = queue.take_next(w.samples_dir)
+        if item is None:
+            return
+        t0 = time.time()
+        job, state = item
+        with torch.no_grad():
+            stash = snapshot_state_dict(self.network)
+        try:
+            self._render_preview_job(queue, job, state)
+        finally:
+            self.network.load_state_dict(stash, strict=False)
+            if self.train_config.unload_text_encoder:
+                self.sd.text_encoder_to('cpu')
+            flush()
+            self.ensure_params_requires_grad()
+            if self._share is not None:
+                self._share.exclude_time(time.time() - t0)
+
+    def _sample(self, step=None, is_first=False, plan_only=False):
         if not self.accelerator.is_main_process:
             return
-        if getattr(self, '_previews_disabled_by_oom', False):
+        if getattr(self, '_previews_disabled_by_oom', False) and not plan_only:
             print_acc(f"[sample] skipped at step {step}: previews were turned off after running out of GPU memory")
             return
-        flush()
-        sample_folder = os.path.join(self.save_root, 'samples')
+        if not plan_only:
+            flush()
+        sample_folder = self._sample_folder_override or os.path.join(self.save_root, 'samples')
         gen_img_config_list = []
         raw_gen_img_config_list = []
         # preview-checkpoint twins ('both' mode): the same EMA-window items
@@ -548,7 +796,9 @@ class BaseSDTrainProcess(BaseTrainProcess):
                 **extra_args
             )
             if sample_timestamp is None:
-                sample_timestamp = image_config.gen_time
+                # an offloaded round renders under the lead's planned
+                # timestamp so its files land on the planned names
+                sample_timestamp = self._sample_timestamp_override or image_config.gen_time
             image_config.output_filename_no_ext = image_config.output_filename_no_ext.replace(
                 '[time]', str(sample_timestamp)
             )
@@ -606,6 +856,9 @@ class BaseSDTrainProcess(BaseTrainProcess):
             finally:
                 if temporary_path is not None and os.path.exists(temporary_path):
                     os.unlink(temporary_path)
+
+        if plan_only:
+            return
 
         # Sampling must not perturb the training RNG stream: generation seeds
         # the GLOBAL torch generators per sample (see
@@ -4008,7 +4261,17 @@ class BaseSDTrainProcess(BaseTrainProcess):
                     print_acc(f"Failed to compile model: {e}")
                     print_acc("Continuing without compilation")
 
-        if self.has_first_sample_requested and self.step_num <= 1 and not self.train_config.disable_sampling:
+        if self._companion_worker is not None and not self._companion_worker.trains:
+            # preview-only companion: no training here, just render the
+            # sample rounds the lead queues until it finishes
+            self._run_preview_worker()
+            return
+        # lead: start the second-GPU companion now that setup (and the dataset
+        # caches it will read) is complete
+        self._start_companion()
+
+        if (self.has_first_sample_requested and self.step_num <= 1 and not self.train_config.disable_sampling
+                and self._companion_worker is None):
             print_acc("Generating first sample from first sample config")
             self.sample(0, is_first=True)
 
@@ -4103,6 +4366,14 @@ class BaseSDTrainProcess(BaseTrainProcess):
 
         ##  END TRAIN LOOP
         ###################################################################
+        if self._companion_worker is not None:
+            # helper companion: its weights are not an artifact of the run (the
+            # lead saves). In helper_previews mode keep rendering until the
+            # lead's last sample rounds are done.
+            if self._companion_worker.renders and not getattr(self, '_previews_disabled_by_oom', False):
+                self._run_preview_worker()
+            print_acc("[companion] helper finished")
+            return
         self.accelerator.wait_for_everyone()
         if self.progress_bar is not None:
             self.progress_bar.close()
@@ -4113,12 +4384,14 @@ class BaseSDTrainProcess(BaseTrainProcess):
             self.save(step=self.train_config.steps)
             self.save()
         if not self.train_config.disable_sampling:
+            self._sampling_final = True
             try:
                 self.sample(self.step_num)
             except Exception as e:
                 print_acc(f"[sample] preview failed at step {self.step_num}, continuing: {e}")
                 traceback.print_exc()
             self.logger.commit(step=self.step_num)
+        self._finish_companion()
         print_acc("")
         # compile engagement visibility: dynamo frame outcomes and graph
         # counts, so silent eager fallbacks (suppress_errors) are visible in
@@ -4187,6 +4460,10 @@ class BaseSDTrainProcess(BaseTrainProcess):
             total_steps=0 if cfg.adaptive and cfg.role == 'helper' else self.train_config.steps,
             adaptive=cfg.adaptive,
             catch_up=cfg.catch_up,
+            wait_for_join=cfg.wait_for_join and cfg.role == 'lead',
+        )
+        share.helper_renders = (
+            cfg.role == 'lead' and self._companion_cfg is not None and self._companion_cfg.mode == 'helper_previews'
         )
         share.bind(self.network, optimizer)
         share.set_keys(keys)
@@ -4251,6 +4528,10 @@ class BaseSDTrainProcess(BaseTrainProcess):
                 self._share.hook_step_top()
                 if self._share.stop_loop:
                     break
+            if self._companion_worker is not None:
+                # helper_previews companion: render a queued sample round
+                # between steps (time kept out of the round's timing)
+                self._helper_render_pending()
             # default to true so various things can turn it off
             self.is_grad_accumulation_step = True
             if self.train_config.free_u:
