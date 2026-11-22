@@ -83,6 +83,15 @@ class WandbLogger(EmptyLogger):
         self.run.finish()
 
 
+def loss_report_batching_conflict(train_config) -> Optional[str]:
+    # These modes expand or split prediction rows without supplying matching
+    # per-pass file items and loss weights to calculate_loss.
+    for name in ("short_and_long_captions", "single_item_batching"):
+        if getattr(train_config, name, False):
+            return name
+    return None
+
+
 class UILogger:
     def __init__(
         self,
@@ -110,6 +119,8 @@ class UILogger:
         self._last_flush = time.time()
 
         self._first_commit_done = False
+        self._examples = None
+        self._pending_examples = {}
 
     # start logging the training
     def start(self):
@@ -140,11 +151,14 @@ class UILogger:
         self._log_to_commit.update(log_dict)
 
     # send the log
+    def log_training_examples(self, rows):
+        self._examples = rows
+
     def commit(self, step: Optional[int] = None):
         if not self._started:
             self.start()
 
-        if not self._log_to_commit:
+        if not self._log_to_commit and self._examples is None:
             return
 
         if step is None:
@@ -165,6 +179,9 @@ class UILogger:
 
         # buffer step row (upsert later)
         self._pending_steps.append((step, wall_time))
+        if self._examples is not None:
+            self._pending_examples[step] = self._examples
+            self._examples = None
 
         # buffer metrics rows + key min/max updates
         for k, v in self._log_to_commit.items():
@@ -188,7 +205,7 @@ class UILogger:
         # flush conditions
         now = time.time()
         if (
-            len(self._pending_metrics) >= self._flush_every_n
+            max(len(self._pending_steps), len(self._pending_metrics)) >= self._flush_every_n
             or (now - self._last_flush) >= self._flush_every_secs
         ):
             self._flush()
@@ -247,6 +264,25 @@ class UILogger:
             "CREATE INDEX IF NOT EXISTS idx_metrics_key_step ON metrics (key, step);"
         )
 
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS training_examples (
+                step INTEGER NOT NULL REFERENCES steps(step) ON DELETE CASCADE,
+                item INTEGER NOT NULL,
+                path TEXT NOT NULL,
+                caption TEXT,
+                timestep REAL,
+                visual_loss REAL,
+                crop_x INTEGER, crop_y INTEGER, crop_width INTEGER, crop_height INTEGER,
+                flip_x INTEGER NOT NULL, flip_y INTEGER NOT NULL,
+                resize_width INTEGER,
+                resize_height INTEGER,
+                PRIMARY KEY (step, item)
+            );
+        """)
+        example_columns = {row[1] for row in con.execute("PRAGMA table_info(training_examples)")}
+        for column in ("resize_width", "resize_height"):
+            if column not in example_columns:
+                con.execute(f"ALTER TABLE training_examples ADD COLUMN {column} INTEGER")
         con.execute("COMMIT;")
 
     def _coerce_value(self, v: Any) -> Tuple[Optional[float], Optional[str]]:
@@ -317,8 +353,19 @@ class UILogger:
                 self._pending_metrics,
             )
 
+        for step, rows in self._pending_examples.items():
+            con.execute("DELETE FROM training_examples WHERE step = ?", (step,))
+            con.executemany(
+                """INSERT INTO training_examples
+                   (step, item, path, caption, timestep, visual_loss, crop_x, crop_y,
+                    crop_width, crop_height, flip_x, flip_y, resize_width, resize_height)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                ((step, item, *row) for item, row in enumerate(rows)),
+            )
+
         con.execute("COMMIT;")
 
+        self._pending_examples.clear()
         self._pending_steps.clear()
         self._pending_metrics.clear()
         self._pending_key_minmax.clear()

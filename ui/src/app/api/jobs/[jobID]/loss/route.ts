@@ -156,6 +156,10 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
       // The FK cascade on metrics only fires with PRAGMA foreign_keys=ON, so
       // delete metrics explicitly rather than relying on it.
       await run(db, `DELETE FROM metrics WHERE step >= ? AND step <= ?;`, [minStep, maxStep]);
+      const tables = await all(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'training_examples'");
+      if (tables.length) {
+        await run(db, 'DELETE FROM training_examples WHERE step BETWEEN ? AND ?', [minStep, maxStep]);
+      }
       await run(db, `DELETE FROM steps WHERE step >= ? AND step <= ?;`, [minStep, maxStep]);
       await run(
         db,

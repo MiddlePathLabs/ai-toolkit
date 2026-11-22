@@ -4521,6 +4521,36 @@ class SDTrainer(BaseSDTrainProcess):
                 # add min_snr_gamma
                 loss = apply_snr_weight(loss, timesteps, self.sd.noise_scheduler, self.train_config.min_snr_gamma)
 
+        rows = getattr(self, "loss_report_rows", None)
+        if (rows is not None and loss.ndim == 1
+                and len(batch.file_items) == loss.numel() == timesteps.numel() == objective_eligible.numel()):
+            report_eligible = objective_eligible
+            if _depth_gates is not None:
+                report_eligible = report_eligible & ~_depth_gates["diffusion_zero"]
+            values = torch.stack((
+                loss.detach().float(),
+                timesteps.detach().reshape(-1).float(),
+                report_eligible.reshape(-1).float(),
+            ), dim=1).cpu().tolist()
+            prompts = kwargs.get("report_prompts")
+            for index, (item, (value, timestep, eligible)) in enumerate(zip(batch.file_items, values)):
+                if (not eligible or item.is_video or item.is_audio_model
+                        or getattr(item, "is_audio_only", False)):
+                    continue
+                # Unbucketed crops and augments need geometry the item does not retain.
+                can_preview_crop = (
+                    item.dataset_config.buckets and not item.augments and not item.has_augmentations
+                )
+                rows.append((
+                    str(item.path),
+                    prompts[index] if prompts is not None and index < len(prompts) else None,
+                    timestep, value,
+                    item.crop_x, item.crop_y, item.crop_width, item.crop_height,
+                    int(item.flip_x), int(item.flip_y),
+                    item.scale_to_width if can_preview_crop else None,
+                    item.scale_to_height if can_preview_crop else None,
+                ))
+
         # Depth-anchor alternation: alternating samples on a depth step drop out
         # of the diffusion mean. With no split active (or depth off) this is the
         # original plain .mean().
@@ -5985,6 +6015,7 @@ class SDTrainer(BaseSDTrainProcess):
                             batch=batch,
                             mask_multiplier=mask_multiplier,
                             prior_pred=prior_to_calculate_loss,
+                            report_prompts=conditioned_prompts,
                         )
                     self._mem_diag('after_loss')
 

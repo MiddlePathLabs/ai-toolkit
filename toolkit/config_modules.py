@@ -1000,6 +1000,7 @@ class TrainConfig:
         # will make training faster and use less vram
         self.unload_text_encoder = kwargs.get('unload_text_encoder', False)
         # will toggle all datasets to cache text embeddings
+        self.loss_reporting = kwargs.get('loss_reporting', False)
         self.cache_text_embeddings: bool = kwargs.get('cache_text_embeddings', False)
         # merge all datasets into one file list so buckets/batches mix across folders;
         # reg datasets pool separately from non-reg ones
@@ -1985,6 +1986,7 @@ class DatasetConfig:
         self.resolution: int = kwargs.get('resolution', 512)
         self.scale: float = kwargs.get('scale', 1.0)
         self.buckets: bool = kwargs.get('buckets', True)
+        self.native_resolution: bool = kwargs.get('native_resolution', False)
         self.bucket_tolerance: int = kwargs.get('bucket_tolerance', 64)
         self.is_reg: bool = kwargs.get('is_reg', False)
         self.prior_reg: bool = kwargs.get('prior_reg', False)
@@ -2193,6 +2195,13 @@ class DatasetConfig:
         self.audio_preserve_pitch: bool = kwargs.get('audio_preserve_pitch', False) # preserve pitch when stretching audio to fit num_frames
         self.audio_normalize: bool = kwargs.get('audio_normalize', False) # normalize audio volume levels when loading
 
+        if self.native_resolution:
+            from toolkit.buckets import native_resolution_conflicts
+
+            conflicts = native_resolution_conflicts(vars(self))
+            if conflicts:
+                raise ValueError("native_resolution conflicts with: " + ", ".join(conflicts))
+
 
 def preprocess_dataset_raw_config(raw_config: List[dict]) -> List[dict]:
     """
@@ -2222,6 +2231,10 @@ def preprocess_dataset_raw_config(raw_config: List[dict]) -> List[dict]:
     new_config = []
     for dataset in raw_config:
         resolution = dataset.get('resolution', 512)
+        if dataset.get('native_resolution', False):
+            # Native targets appear once even if the config retains several presets.
+            new_config.append({**dataset, 'resolution': 512 if isinstance(resolution, list) else resolution})
+            continue
         if isinstance(resolution, list):
             resolution_list = resolution
         else:

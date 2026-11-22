@@ -10,6 +10,12 @@ import stat
 from typing import Sequence
 
 
+def _is_cache_file(path: Path) -> bool:
+    return path.suffix == ".safetensors" or (
+        path.name.startswith(".aitk-cache-") and path.suffix == ".tmp"
+    )
+
+
 CACHE_DIRECTORIES = {
     "latent": "_latent_cache",
     "text": "_t_e_cache",
@@ -68,7 +74,7 @@ def preview_cache_cleanup(root: str | os.PathLike[str], kinds: Sequence[str] = (
                         with os.scandir(path) as cached:
                             for item in cached:
                                 candidate = Path(item.path)
-                                if item.is_file(follow_symlinks=False) and candidate.suffix == ".safetensors" and not _is_link(candidate):
+                                if item.is_file(follow_symlinks=False) and _is_cache_file(candidate) and not _is_link(candidate):
                                     files.append(_identity(candidate, dataset))
                     continue
                 pending.append(path)

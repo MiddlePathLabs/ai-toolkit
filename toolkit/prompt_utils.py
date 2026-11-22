@@ -1,5 +1,4 @@
 import os
-import tempfile
 from typing import Optional, TYPE_CHECKING, List, Union, Tuple
 
 import torch
@@ -7,6 +6,7 @@ from safetensors.torch import load_file, save_file
 from tqdm import tqdm
 import random
 
+from toolkit.safetensors_cache import atomic_save_file as _atomic_save_safetensors
 from toolkit.train_tools import get_torch_dtype
 import itertools
 from safetensors import safe_open
@@ -19,29 +19,6 @@ if TYPE_CHECKING:
 class ACTION_TYPES_SLIDER:
     ERASE_NEGATIVE = 0
     ENHANCE_NEGATIVE = 1
-def _atomic_save_safetensors(state_dict, path, metadata=None):
-    cache_dir = os.path.dirname(path) or "."
-    os.makedirs(cache_dir, exist_ok=True)
-    fd, temp_path = tempfile.mkstemp(
-        prefix=".tmp_", suffix=".safetensors", dir=cache_dir
-    )
-    os.close(fd)
-    try:
-        if metadata is None:
-            save_file(state_dict, temp_path)
-        else:
-            save_file(state_dict, temp_path, metadata=metadata)
-        os.replace(temp_path, path)
-    except Exception:
-        if os.path.exists(temp_path):
-            try:
-                os.remove(temp_path)
-            except OSError:
-                pass
-        raise
-
-
-
 class PromptEmbeds:
     # text_embeds: torch.Tensor
     # pooled_embeds: Union[torch.Tensor, None]

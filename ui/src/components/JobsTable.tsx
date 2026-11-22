@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import useJobsList from '@/hooks/useJobsList';
 import Link from 'next/link';
 import UniversalTable, { TableColumn } from '@/components/UniversalTable';
@@ -12,7 +12,12 @@ import { CgSpinner } from 'react-icons/cg';
 import useGPUInfo from '@/hooks/useGPUInfo';
 import { openConfirm } from '@/components/ConfirmModal';
 import { deleteJob, getTotalSteps, stopJob } from '@/utils/jobs';
-import { Trash2 } from 'lucide-react';
+import { GripVertical, Trash2 } from 'lucide-react';
+import { apiClient } from '@/utils/api';
+import QueueDatasetThumbnail from './QueueDatasetThumbnail';
+
+const pageSize = 100;
+const activeStatuses = ['queued', 'running', 'stopping'];
 
 interface JobsTableProps {
   autoStartQueue?: boolean;
@@ -24,6 +29,13 @@ export default function JobsTable({ onlyActive = false, job_type = null }: JobsT
   const { jobs, status, refreshJobs } = useJobsList({ onlyActive, reloadInterval: 5000, job_type });
   const { queues, status: queueStatus, refreshQueues } = useQueueList();
   const { gpuList, isGPUInfoLoaded } = useGPUInfo();
+  const [pages, setPages] = useState<Record<string, number>>({});
+  const [drag, setDrag] = useState<Job>();
+  const dragSource = useRef<Job | undefined>(undefined);
+  const [dropId, setDropId] = useState<string>();
+  const pendingMove = useRef(false);
+  const [moving, setMoving] = useState(false);
+  const [queueMessage, setQueueMessage] = useState<{ text: string; error: boolean }>();
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [deleteProgress, setDeleteProgress] = useState<{ done: number; total: number } | null>(null);
 
@@ -33,7 +45,6 @@ export default function JobsTable({ onlyActive = false, job_type = null }: JobsT
   };
 
   const isDeleting = deleteProgress !== null;
-  const allSelected = jobs.length > 0 && jobs.every(job => selectedIds.has(job.id));
 
   const toggleRow = (id: string) => {
     setSelectedIds(prev => {
@@ -47,8 +58,16 @@ export default function JobsTable({ onlyActive = false, job_type = null }: JobsT
     });
   };
 
-  const toggleAll = () => {
-    setSelectedIds(allSelected ? new Set() : new Set(jobs.map(job => job.id)));
+  const togglePage = (rows: Job[]) => {
+    setSelectedIds(previous => {
+      const next = new Set(previous);
+      const allSelected = rows.every(job => previous.has(job.id));
+      for (const job of rows) {
+        if (allSelected) next.delete(job.id);
+        else next.add(job.id);
+      }
+      return next;
+    });
   };
 
   const onMassDelete = () => {
@@ -98,13 +117,42 @@ export default function JobsTable({ onlyActive = false, job_type = null }: JobsT
     });
   };
 
-  const columns: TableColumn[] = [
+  const finishDrag = () => {
+    dragSource.current = undefined;
+    setDrag(undefined);
+    setDropId(undefined);
+  };
+
+  const reorder = async (source: Job, target: Job) => {
+    if (pendingMove.current || source.id === target.id || source.gpu_ids !== target.gpu_ids
+      || source.status !== 'queued' || target.status !== 'queued') return;
+    pendingMove.current = true;
+    setMoving(true);
+    setQueueMessage(undefined);
+    try {
+      await apiClient.post(`/api/queue/${encodeURIComponent(source.gpu_ids)}/reorder`, {
+        source: { id: source.id, queue_position: source.queue_position },
+        target: { id: target.id, queue_position: target.queue_position },
+      });
+      setQueueMessage({ text: `Moved ${source.name} in the queue.`, error: false });
+    } catch (error) {
+      const requestError = error as { response?: { data?: { error?: string } } };
+      setQueueMessage({ text: requestError.response?.data?.error ?? 'Could not reorder the queue.', error: true });
+    } finally {
+      await refreshJobs(true);
+      pendingMove.current = false;
+      setMoving(false);
+    }
+  };
+
+  const columns = (rows: Job[]): TableColumn[] => [
     {
       title: (
         <input
           type="checkbox"
-          checked={allSelected}
-          onChange={toggleAll}
+          aria-label="Select jobs on this page"
+          checked={rows.length > 0 && rows.every(job => selectedIds.has(job.id))}
+          onChange={() => togglePage(rows)}
           disabled={isDeleting}
           className="cursor-pointer accent-blue-500"
         />
@@ -114,6 +162,7 @@ export default function JobsTable({ onlyActive = false, job_type = null }: JobsT
       render: row => (
         <input
           type="checkbox"
+          aria-label={`Select ${row.name}`}
           checked={selectedIds.has(row.id)}
           onChange={() => toggleRow(row.id)}
           disabled={isDeleting}
@@ -221,8 +270,9 @@ export default function JobsTable({ onlyActive = false, job_type = null }: JobsT
     jd['Idle'] = { name: 'Idle', jobs: [] };
     jobs.forEach(job => {
       const gpu = gpuList.find(gpu => job.gpu_ids?.split(',').includes(gpu.index.toString())) as GpuInfo;
-      const key = `${gpu?.index || '0'}`;
-      if (['queued', 'running', 'stopping'].includes(job.status) && key in jd) {
+      const key = job.gpu_ids || '0';
+      if (activeStatuses.includes(job.status)) {
+        jd[key] ??= { name: gpu?.name ?? `GPU ${key}`, jobs: [] };
         jd[key].jobs.push(job);
       } else {
         jd['Idle'].jobs.push(job);
@@ -239,20 +289,52 @@ export default function JobsTable({ onlyActive = false, job_type = null }: JobsT
         jd[key].jobs.sort((a, b) => {
           if (a.queue_position === null) return 1;
           if (b.queue_position === null) return -1;
-          return a.queue_position - b.queue_position;
+          return a.queue_position - b.queue_position || a.id.localeCompare(b.id);
         });
       }
     });
     return jd;
-  }, [jobs, queues, isGPUInfoLoaded]);
+  }, [jobs, gpuList, isGPUInfoLoaded]);
 
   let isLoading = status === 'loading' || queueStatus === 'loading' || !isGPUInfoLoaded;
 
   // if job dict is populated, we are always loaded
   if (Object.keys(jobsDict).length > 0) isLoading = false;
 
+  const pageFor = (key: string, rows: Job[]) => Math.min(
+    pages[key] ?? 0, Math.max(0, Math.ceil(rows.length / pageSize) - 1),
+  );
+  const visibleRows = (key: string, rows: Job[]) => {
+    const start = pageFor(key, rows) * pageSize;
+    return rows.slice(start, start + pageSize);
+  };
+  const pagination = (key: string, rows: Job[]) => {
+    if (rows.length <= pageSize) return null;
+    const page = pageFor(key, rows);
+    const control = 'rounded border border-gray-600 px-2 py-1 hover:bg-gray-800 disabled:opacity-40';
+    return (
+      <nav aria-label={`Job pages for ${key}`} className="flex flex-wrap items-center justify-end gap-3 px-3 py-2 text-sm text-gray-300">
+        <span>{page * pageSize + 1}–{Math.min((page + 1) * pageSize, rows.length)} of {rows.length}</span>
+        <button className={control} disabled={page === 0 || moving} onClick={() => setPages(prev => ({ ...prev, [key]: page - 1 }))}>
+          Previous
+        </button>
+        <button className={control} disabled={(page + 1) * pageSize >= rows.length || moving}
+          onClick={() => setPages(prev => ({ ...prev, [key]: page + 1 }))}>
+          Next
+        </button>
+      </nav>
+    );
+  };
+
+  const idleJobs = jobsDict.Idle?.jobs ?? [];
+  const idleRows = visibleRows('Idle', idleJobs);
+
   return (
     <div>
+      {queueMessage && <p role={queueMessage.error ? 'alert' : 'status'}
+        className={queueMessage.error ? 'mb-2 text-sm text-red-300' : 'mb-2 text-sm text-gray-300'}>
+        {queueMessage.text}
+      </p>}
       {(selectedIds.size > 0 || isDeleting) && (
         <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 px-4 py-2 bg-gray-800 rounded-lg border border-gray-700 shadow-lg">
           {isDeleting ? (
@@ -289,6 +371,44 @@ export default function JobsTable({ onlyActive = false, job_type = null }: JobsT
         .filter(key => key !== 'Idle')
         .map(gpuKey => {
           const queue = queues.find(q => `${q.gpu_ids}` === gpuKey) as Queue;
+          const queueJobs = jobsDict[gpuKey].jobs;
+          const rows = visibleRows(gpuKey, queueJobs);
+          const queued = queueJobs.filter(job => job.status === 'queued');
+          const queueColumns: TableColumn[] = [
+            {
+              title: <span className="sr-only">Reorder</span>,
+              key: 'reorder',
+              className: 'w-8',
+              render: (row: Job) => row.status === 'queued' && queued.length > 1 ? (
+                <button type="button" draggable={!moving} aria-disabled={moving}
+                  aria-label={`Reorder ${row.name}`} title="Drag or use Alt + Up / Down"
+                  className="cursor-grab rounded p-1 text-gray-300 hover:bg-gray-700 aria-disabled:cursor-wait"
+                  onDragStart={event => {
+                    event.dataTransfer.effectAllowed = 'move';
+                    event.dataTransfer.setData('text/plain', row.id);
+                    dragSource.current = row;
+                    setDrag(row);
+                  }}
+                  onDragEnd={finishDrag}
+                  onKeyDown={event => {
+                    if (moving || !event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+                    event.preventDefault();
+                    const index = queued.findIndex(job => job.id === row.id);
+                    const target = queued[index + (event.key === 'ArrowUp' ? -1 : 1)];
+                    if (target) void reorder(row, target);
+                  }}
+                ><GripVertical aria-hidden="true" size={16} /></button>
+              ) : null,
+            },
+            {
+              title: 'Dataset',
+              key: 'dataset',
+              className: 'w-16',
+              render: (row: Job) => row.job_type === 'train'
+                ? <QueueDatasetThumbnail jobId={row.id} name={row.name} /> : null,
+            },
+            ...columns(rows),
+          ];
           return (
             <div key={gpuKey} className="mb-6">
               <div
@@ -335,16 +455,43 @@ export default function JobsTable({ onlyActive = false, job_type = null }: JobsT
                 </div>
               </div>
               <UniversalTable
-                columns={columns}
-                rows={jobsDict[gpuKey].jobs}
+                columns={queueColumns}
+                rows={rows}
+                getRowProps={record => {
+                  const target = record as Job;
+                  const canDrop = (source?: Job) => source && source.id !== target.id
+                    && source.gpu_ids === target.gpu_ids && target.status === 'queued';
+                  return {
+                    className: dropId === target.id && canDrop(drag) ? 'outline outline-1 -outline-offset-1 outline-blue-400' : undefined,
+                    onDragOver: event => {
+                      if (!canDrop(dragSource.current)) return;
+                      event.preventDefault();
+                      event.dataTransfer.dropEffect = 'move';
+                      if (dropId !== target.id) setDropId(target.id);
+                    },
+                    onDragLeave: event => {
+                      if (!event.currentTarget.contains(event.relatedTarget instanceof Node ? event.relatedTarget : null) && dropId === target.id) {
+                        setDropId(undefined);
+                      }
+                    },
+                    onDrop: event => {
+                      const source = dragSource.current;
+                      if (!source || !canDrop(source)) return;
+                      event.preventDefault();
+                      finishDrag();
+                      void reorder(source, target);
+                    },
+                  };
+                }}
                 isLoading={isLoading}
                 onRefresh={refresh}
                 theadClassName={
                   queue?.is_running
-                    ? 'bg-green-700 dark:bg-green-950 text-white dark:text-gray-400'
-                    : 'bg-red-700 dark:bg-red-950 text-white dark:text-gray-400'
+                    ? 'bg-green-700 dark:bg-green-950 text-white'
+                    : 'bg-red-700 dark:bg-red-950 text-white'
                 }
               />
+              {pagination(gpuKey, queueJobs)}
             </div>
           );
         })}
@@ -355,7 +502,8 @@ export default function JobsTable({ onlyActive = false, job_type = null }: JobsT
               <h2 className="font-semibold text-gray-100">Idle</h2>
             </div>
           </div>
-          <UniversalTable columns={columns} rows={jobsDict['Idle'].jobs} isLoading={isLoading} onRefresh={refresh} />
+          <UniversalTable columns={columns(idleRows)} rows={idleRows} isLoading={isLoading} onRefresh={refresh} />
+          {pagination('Idle', idleJobs)}
         </div>
       )}
     </div>

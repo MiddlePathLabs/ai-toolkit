@@ -57,9 +57,7 @@ export default async function processQueue() {
             status: 'queued',
             gpu_ids: queue.gpu_ids,
           },
-          orderBy: {
-            queue_position: 'asc',
-          },
+          orderBy: [{ queue_position: 'asc' }, { id: 'asc' }],
         });
         if (nextJob) {
           // its companion GPU must be free too (no job training or helping there)
@@ -80,7 +78,7 @@ export default async function processQueue() {
           }
           waitingForCompanionGpu.delete(nextJob.id);
           console.log(`Starting job ${nextJob.id} on GPU(s) ${nextJob.gpu_ids}`);
-          await startJob(nextJob.id);
+          await startJob(nextJob.id, { expectedQueuePosition: nextJob.queue_position });
         } else {
           // no more jobs, stop the queue
           console.log(`No more jobs in queue for GPU(s) ${queue.gpu_ids}, stopping queue`);

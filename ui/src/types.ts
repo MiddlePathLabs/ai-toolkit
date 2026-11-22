@@ -126,6 +126,7 @@ export interface DatasetConfig {
   network_weight: number;
   cache_latents_to_disk?: boolean;
   resolution: number[];
+  native_resolution?: boolean;
   controls: string[];
   control_path?: string | null;
   num_frames: number;
@@ -361,6 +362,7 @@ export interface TrainConfig {
   dtype: string;
   unload_text_encoder: boolean;
   cache_text_embeddings: boolean;
+  loss_reporting?: boolean;
   optimizer_params: {
     weight_decay: number;
   };

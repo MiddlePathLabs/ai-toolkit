@@ -1394,6 +1394,16 @@ export default function SimpleJob({
                 )}
               </div>
               <div>
+                {!isAudioModel && !isLlmModel && <FormGroup label="Diagnostics">
+                  <Checkbox
+                    label="Record per-image loss"
+                    checked={jobConfig.config.process[0].train.loss_reporting ?? false}
+                    onChange={value => setJobConfig(value, 'config.process[0].train.loss_reporting')}
+                  />
+                  <p className="mt-2 text-sm text-gray-400">
+                    Save weighted visual loss, captions, and crop details for still images to the job’s Loss Report.
+                  </p>
+                </FormGroup>}
                 {disableSections.includes('train.diff_output_preservation') ||
                 disableSections.includes('train.blank_prompt_preservation') ? null : (
                   <FormGroup label="Regularization">
@@ -3122,30 +3132,42 @@ export default function SimpleJob({
                     {!isAudioModel && !dataset.do_audio && (
                       <div>
                         <FormGroup label="Resolutions" className="pt-2">
-                          <div className="grid grid-cols-2 gap-2">
-                            {[
-                              [256, 512, 768, 1024],
-                              [1280, 1328, 1536, 2048],
-                            ].map(resGroup => (
-                              <div key={resGroup[0]} className="space-y-2">
-                                {resGroup.map(res => (
-                                  <Checkbox
-                                    key={res}
-                                    label={res.toString()}
-                                    checked={(dataset.resolution ?? []).includes(res)}
-                                    onChange={value => {
-                                      // imported datasets may have no resolution key at all
-                                      const currentResolutions = dataset.resolution ?? [];
-                                      const resolutions = currentResolutions.includes(res)
-                                        ? currentResolutions.filter(r => r !== res)
-                                        : [...currentResolutions, res];
-                                      setJobConfig(resolutions, `config.process[0].datasets[${i}].resolution`);
-                                    }}
-                                  />
-                                ))}
-                              </div>
-                            ))}
-                          </div>
+                          <Checkbox
+                            label="Native image resolution"
+                            checked={dataset.native_resolution ?? false}
+                            onChange={value => setJobConfig(value, `config.process[0].datasets[${i}].native_resolution`)}
+                          />
+                          {dataset.native_resolution ? (
+                            <p className="mt-2 text-sm text-gray-400">
+                              Group still images by their exact dimensions. Source sizes must align with the model’s
+                              bucket grid. Disable flips, crops, and augmentations. Large images use more VRAM.
+                            </p>
+                          ) : (
+                            <div className="grid grid-cols-2 gap-2">
+                              {[
+                                [256, 512, 768, 1024],
+                                [1280, 1328, 1536, 2048],
+                              ].map(resGroup => (
+                                <div key={resGroup[0]} className="space-y-2">
+                                  {resGroup.map(res => (
+                                    <Checkbox
+                                      key={res}
+                                      label={res.toString()}
+                                      checked={(dataset.resolution ?? []).includes(res)}
+                                      onChange={value => {
+                                        // imported datasets may have no resolution key at all
+                                        const currentResolutions = dataset.resolution ?? [];
+                                        const resolutions = currentResolutions.includes(res)
+                                          ? currentResolutions.filter(r => r !== res)
+                                          : [...currentResolutions, res];
+                                        setJobConfig(resolutions, `config.process[0].datasets[${i}].resolution`);
+                                      }}
+                                    />
+                                  ))}
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </FormGroup>
                       </div>
                     )}

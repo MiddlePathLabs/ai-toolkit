@@ -86,3 +86,14 @@ def test_replacing_cache_directory_with_link_invalidates_preview(tmp_path):
     with pytest.raises(ValueError, match="preview"):
         apply_cache_cleanup(root, plan["token"])
     assert external.read_bytes() == b"regenerable cache"
+
+
+def test_cleanup_recovers_atomic_write_leftovers_only_in_cache_directories(tmp_path):
+    interrupted = _cache(tmp_path, "_latent_cache", ".aitk-cache-interrupted.tmp")
+    other = _cache(tmp_path, "_latent_cache", "other.tmp")
+    outside = _cache(tmp_path, "misc", ".aitk-cache-unrelated.tmp")
+    preview = preview_cache_cleanup(tmp_path)
+    assert [row["path"] for row in preview["files"]] == ["_latent_cache/.aitk-cache-interrupted.tmp"]
+    apply_cache_cleanup(tmp_path, preview["token"])
+    assert not interrupted.exists()
+    assert other.exists() and outside.exists()

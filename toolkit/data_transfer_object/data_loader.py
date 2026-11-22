@@ -190,7 +190,7 @@ class FileItemDTO(
                 # Release the video capture object immediately
                 video.release()
                 size_database[file_key] = (width, height, file_signature, video_total_frames, video_fps)
-        elif use_db_entry:
+        elif use_db_entry and not self.dataset_config.native_resolution:
             w, h, _ = db_entry[:3]
         else:
             if self.dataset_config.fast_image_size:

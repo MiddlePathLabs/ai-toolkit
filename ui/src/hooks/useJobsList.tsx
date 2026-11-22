@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Job } from '@prisma/client';
 import { apiClient } from '@/utils/api';
 import usePollLoop from '@/hooks/usePollLoop';
@@ -18,11 +18,13 @@ export default function useJobsList({
 }: UseJobsListProps = {}) {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [status, setStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
-  const isFetchingRef = useRef(false);
+  const requestRef = useRef<AbortController | undefined>(undefined);
 
-  const refreshJobs = () => {
-    if (isFetchingRef.current) return;
-    isFetchingRef.current = true;
+  const refreshJobs = (force = false) => {
+    if (requestRef.current && !force) return;
+    requestRef.current?.abort();
+    const request = new AbortController();
+    requestRef.current = request;
     setStatus('loading');
     const params: Record<string, string> = {};
     if (job_type) {
@@ -32,10 +34,10 @@ export default function useJobsList({
       params.only_active = 'true';
     }
     return apiClient
-      .get('/api/jobs', { params })
+      .get('/api/jobs', { params, signal: request.signal })
       .then(res => res.data)
       .then(data => {
-        console.log('Jobs:', data);
+        if (request.signal.aborted) return;
         if (data.error) {
           console.log('Error fetching jobs:', data.error);
           setStatus('error');
@@ -45,13 +47,18 @@ export default function useJobsList({
         }
       })
       .catch(error => {
+        if (request.signal.aborted) return;
         console.error('Error fetching jobs:', error);
         setStatus('error');
       })
       .finally(() => {
-        isFetchingRef.current = false;
+        if (requestRef.current === request) requestRef.current = undefined;
       });
   };
+  useEffect(() => () => {
+    requestRef.current?.abort();
+    requestRef.current = undefined;
+  }, []);
   usePollLoop(refreshJobs, reloadInterval);
 
   return { jobs, setJobs, status, refreshJobs };

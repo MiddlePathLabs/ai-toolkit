@@ -23,6 +23,7 @@ export interface StartJobStore {
 export interface StartJobDependencies {
   store?: StartJobStore;
   admissionRunner?: AdmissionRunner;
+  expectedQueuePosition?: number;
 }
 
 const appendJobLog = (logPath: string, message: string) => {
@@ -215,6 +216,7 @@ const formatStoredAdmissionFailure = (failure: { body: Record<string, unknown> }
 const queuedSnapshot = (job: Job) => ({
   id: job.id,
   status: 'queued',
+  queue_position: job.queue_position,
   job_config: job.job_config,
   name: job.name,
   gpu_ids: job.gpu_ids,
@@ -479,7 +481,8 @@ export default async function startJob(
     console.error(`Job with ID ${jobID} not found`);
     return;
   }
-  if (job.status !== 'queued') return;
+  if (job.status !== 'queued' || (dependencies.expectedQueuePosition !== undefined
+    && job.queue_position !== dependencies.expectedQueuePosition)) return;
   const admissionFailure = await validateStoredConfigBeforeMutation(job.job_config, {
     source: 'worker',
     runner: dependencies.admissionRunner,
@@ -495,7 +498,7 @@ export default async function startJob(
     return;
   }
 
-  const claim = await store.job.updateMany({
+  const claimArgs = {
     where: queuedSnapshot(job),
     data: {
       status: 'running',
@@ -504,7 +507,19 @@ export default async function startJob(
       stop_after_save: false,
       info: 'Starting job...',
     },
-  });
+  };
+  // Recheck the queue head after admission, within the same transaction as
+  // the claim. A reorder may have committed while admission was running.
+  const claim = dependencies.expectedQueuePosition === undefined || dependencies.store
+    ? await store.job.updateMany(claimArgs)
+    : await prisma.$transaction(async transaction => {
+        const head = await transaction.job.findFirst({
+          where: { gpu_ids: job.gpu_ids, status: 'queued' },
+          orderBy: [{ queue_position: 'asc' }, { id: 'asc' }],
+          select: { id: true },
+        });
+        return head?.id === job.id ? transaction.job.updateMany(claimArgs) : { count: 0 };
+      });
   if (claim.count === 0) return; // The next queue poll can validate the new snapshot.
   // start and watch the job asynchronously so the cron can continue
   startAndWatchJob(job);

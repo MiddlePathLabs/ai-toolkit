@@ -1,10 +1,29 @@
 import math
 from typing import TypedDict
+from collections.abc import Mapping
 
 
 class BucketResolution(TypedDict):
     width: int
     height: int
+
+
+def native_resolution_conflicts(dataset: Mapping) -> list[str]:
+    conflicts = []
+    if not dataset.get("buckets", True):
+        conflicts.append("buckets")
+    if dataset.get("scale", 1.0) != 1.0:
+        conflicts.append("scale")
+    for name in ("random_scale", "random_crop", "square_crop", "flip_x", "flip_y", "augments",
+                 "augmentations", "fast_image_size", "auto_frame_count",
+                 "do_audio", "do_i2v"):
+        if dataset.get(name):
+            conflicts.append(name)
+    if dataset.get("type", "image") != "image":
+        conflicts.append("type")
+    if dataset.get("num_frames", 1) != 1:
+        conflicts.append("num_frames")
+    return conflicts
 
 
 def get_resolution(width, height):

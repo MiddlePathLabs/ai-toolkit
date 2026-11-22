@@ -556,6 +556,10 @@ class AiToolkitDataset(LatentCachingMixin, ControlCachingMixin, CLIPCachingMixin
         self.is_audio_model = hasattr(sd, 'is_audio_model') and sd.is_audio_model if sd is not None else False
         # text-generating multimodal models take audio, image and video files in one dataset
         self.is_multimodal_llm = getattr(sd, 'is_multimodal_llm', False) if sd is not None else False
+        if any(config.native_resolution for config in self.source_configs) and (
+            self.is_audio_model or self.is_multimodal_llm
+        ):
+            raise ValueError("native_resolution requires a still-image diffusion dataset")
         super().__init__()
         folder_path = dataset_config.folder_path
         self.dataset_path = dataset_config.dataset_path
@@ -769,6 +773,8 @@ class AiToolkitDataset(LatentCachingMixin, ControlCachingMixin, CLIPCachingMixin
                     )
                 source_items.append(file_item)
             except Exception as e:
+                if dataset_config.native_resolution:
+                    raise
                 print_acc(traceback.format_exc())
                 if os.path.splitext(file)[1].lower() in audio_extensions:
                     print_acc(f"Error processing audio: {file}")
@@ -986,6 +992,8 @@ class AiToolkitDataset(LatentCachingMixin, ControlCachingMixin, CLIPCachingMixin
         try:
             file_item.load_and_process_image(file_item.dataloader_transforms or self.transform)
         except Exception as e:
+            if file_item.dataset_config.native_resolution:
+                raise
             print(f"Error loading image, skipping and loading a different one: {file_item.path} ({e})")
             if _attempts >= 10:
                 # avoid infinite recursion if many files are corrupt

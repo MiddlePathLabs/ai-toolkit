@@ -1,7 +1,8 @@
 import os
 import torch
 from safetensors import safe_open
-from safetensors.torch import load_file, save_file
+from toolkit.safetensors_cache import atomic_save_file
+from safetensors.torch import load_file
 
 
 class AdvancedPromptEmbeds:
@@ -136,8 +137,6 @@ class AdvancedPromptEmbeds:
         return new_pe
 
     def save(self, path):
-        from toolkit.prompt_utils import _atomic_save_safetensors
-
         data = {}
         metadata = {"class_name": self.__class__.__name__}
         if self._frozen_dtype_keys:
@@ -147,8 +146,9 @@ class AdvancedPromptEmbeds:
                 raise ValueError(
                     f"Cannot save key {key!r}: expected list of length 1, got {len(value)}"
                 )
-            data[key] = value[0]
-        _atomic_save_safetensors(data, path, metadata=metadata)
+            # A packed conditioning object can expose multiple views of one storage.
+            data[key] = value[0].detach().to(device="cpu", copy=True, memory_format=torch.contiguous_format)
+        atomic_save_file(data, path, metadata=metadata)
 
     @classmethod
     def load(cls, path=None):

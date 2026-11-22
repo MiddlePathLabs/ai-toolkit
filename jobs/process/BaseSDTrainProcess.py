@@ -106,7 +106,7 @@ from toolkit.identity_isolation_training import (
 )
 from toolkit import force_hf_hub_progress_bars
 from toolkit.hf_token_retry import install_hf_token_retry
-from toolkit.logging_aitk import create_logger
+from toolkit.logging_aitk import UILogger, create_logger, loss_report_batching_conflict
 from diffusers import FluxTransformer2DModel
 from toolkit.accelerator import get_accelerator, unwrap_model
 from toolkit.print import print_acc
@@ -264,6 +264,17 @@ class BaseSDTrainProcess(BaseTrainProcess):
             self.first_sample_config = self.sample_config
         self.logging_config = LoggingConfig(**self.get_conf('logging', {}))
         self.logger = create_logger(self.logging_config, config, self.save_root)
+        self.loss_report_rows = None
+        self.record_loss_examples = (
+            self.train_config.loss_reporting
+            and self.accelerator.is_main_process
+            and isinstance(self.logger, UILogger)
+        )
+        if self.record_loss_examples:
+            conflict = loss_report_batching_conflict(self.train_config)
+            if conflict:
+                print_acc(f"Per-image loss reporting is disabled with {conflict}.")
+                self.record_loss_examples = False
         self.optimizer: torch.optim.Optimizer = None
         self.lr_scheduler = None
         self.data_loader: Union[DataLoader, None] = None
@@ -4656,6 +4667,8 @@ class BaseSDTrainProcess(BaseTrainProcess):
                 self.torch_profiler.start()
             did_oom = False
             loss_dict = None
+            if self.record_loss_examples:
+                self.loss_report_rows = []
             try:
                 with self.accelerator.accumulate(self.modules_being_trained):
                     loss_dict = self.hook_train_loop(batch_list)
@@ -4892,6 +4905,10 @@ class BaseSDTrainProcess(BaseTrainProcess):
                 # commit log
                 if self.accelerator.is_main_process:
                     with self.timer('commit_logger'):
+                        if self.loss_report_rows is not None:
+                            if not did_oom and loss_dict is not None:
+                                self.logger.log_training_examples(self.loss_report_rows)
+                            self.loss_report_rows = None
                         self.logger.commit(step=self.step_num)
 
                 # sets progress bar to match our step (step is complete, so completed count is step + 1)

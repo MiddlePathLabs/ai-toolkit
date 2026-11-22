@@ -16,7 +16,8 @@ import cv2
 import numpy as np
 import torch
 from safetensors import safe_open
-from safetensors.torch import load_file, save_file
+from safetensors.torch import load_file
+from toolkit.safetensors_cache import atomic_save_file as save_file, is_valid_cache
 from tqdm import tqdm
 from transformers import CLIPImageProcessor, CLIPVisionModelWithProjection, SiglipImageProcessor
 
@@ -431,6 +432,7 @@ def get_batch_signature(config: 'DatasetConfig') -> tuple:
         config.cache_text_embeddings,
         config.load_image_when_caching_latents,
         config.standardize_images,
+        getattr(config, "native_resolution", False),
         config.num_frames,
         config.auto_frame_count,
         config.fps,
@@ -497,6 +499,10 @@ class BucketsMixin:
                 if sig not in signature_ids:
                     signature_ids[sig] = len(signature_ids)
                 key_suffix = f'#s{signature_ids[sig]}'
+            if item_config.native_resolution and (
+                file_item.is_video or file_item.is_audio_model or getattr(file_item, "is_audio_only", False)
+            ):
+                raise ValueError(f"native_resolution requires a still image: {file_item.path}")
             if file_item.is_audio_model:
                 bucket_key = f"{file_item.width}ms{key_suffix}"
                 if bucket_key not in self.buckets:
@@ -546,7 +552,17 @@ class BucketsMixin:
                         f'(photos stay at {item_config.resolution}px)'
                     )
 
-            if item_config.square_crop:
+            if item_config.native_resolution:
+                if (width <= 0 or height <= 0 or bucket_tolerance <= 0
+                        or width % bucket_tolerance or height % bucket_tolerance):
+                    raise ValueError(
+                        f"native_resolution requires an aligned still image (multiples of "
+                        f"{bucket_tolerance}): {file_item.path} is {width}x{height}"
+                    )
+                file_item.scale_to_width = file_item.crop_width = width
+                file_item.scale_to_height = file_item.crop_height = height
+                file_item.crop_x = file_item.crop_y = 0
+            elif item_config.square_crop:
                 # a square crop takes the value directly as both crop dims,
                 # with none of the bucket-divisibility snapping the branch
                 # below applies. The dataset `resolution` is the user's own
@@ -1499,7 +1515,13 @@ class ImageProcessingDTOMixin:
             # do a flip
             img = img.transpose(Image.FLIP_TOP_BOTTOM)
 
-        if self.dataset_config.buckets:
+        if self.dataset_config.native_resolution:
+            expected = (self.crop_width, self.crop_height)
+            if img.size != expected:
+                raise ValueError(
+                    f"native_resolution: {self.path} changed size from {expected} to {img.size}"
+                )
+        elif self.dataset_config.buckets:
             # scale and crop based on file item
             img = img.resize((self.scale_to_width, self.scale_to_height), Image.BICUBIC)
             # crop to x_crop, y_crop, x_crop + crop_width, y_crop + crop_height
@@ -2516,6 +2538,8 @@ class LatentCachingFileItemDTOMixin:
             item["num_frames"] = int(self.num_frames)
             item["do_audio"] = True
             item["sample_rate"] = int(self.sample_rate)
+        if self.dataset_config.native_resolution:
+            item["native_resolution"] = True
         if self.dataset_config.cache_tensors_to_disk:
             # tensor is stored in the cache file, invalidate caches made without it
             item["cache_tensors_to_disk"] = True
@@ -2899,12 +2923,14 @@ class LatentCachingMixin:
 
                 prep_latent_path = prep_item.get_latent_path()
                 try:
-                    if os.path.exists(prep_latent_path):
+                    if is_valid_cache(prep_latent_path, required_keys=("latent",)):
                         cached_state_dict = load_file(prep_latent_path, device='cpu') if to_memory else None
                         return prep_item, prep_latent_path, cached_state_dict, False
                     # not saved to disk, load the image/video/audio
                     prep_item.load_and_process_image(prep_item.dataloader_transforms or self.transform, only_load_latents=True)
                 except Exception as e:
+                    if prep_item.dataset_config.native_resolution:
+                        raise
                     print_acc(f"Error processing image: {prep_item.path}")
                     print_acc(f"Error: {str(e)}")
                     print_acc(" - Skipping file and removing it from the dataset")
@@ -2938,6 +2964,8 @@ class LatentCachingMixin:
                     try:
                         self._cache_one_latent(file_item, latent_path, cached_state_dict, needs_encode, to_disk, to_memory)
                     except UnusableFileError as e:
+                        if file_item.dataset_config.native_resolution:
+                            raise
                         pbar.write(f"Skipping unusable file {file_item.path}: {e}")
                         failed_items.append(file_item)
                         pbar.update(1)
@@ -2951,14 +2979,12 @@ class LatentCachingMixin:
             finally:
                 executor.shutdown(wait=True, cancel_futures=True)
                 pbar.close()
+                if did_move:
+                    self.sd.restore_device_state()
 
             if failed_items:
                 print_acc(f"Removed {len(failed_items)} files from the dataset that failed to load or were unusable")
                 self._remove_file_items(failed_items)
-
-            # restore device state
-            if did_move:
-                self.sd.restore_device_state()
 
     def _remove_file_items(self: 'AiToolkitDataset', items_to_remove: List['FileItemDTO']):
         # buckets hold raw indices into file_list, so removal requires remapping them
@@ -3560,7 +3586,7 @@ class TextEmbeddingCachingMixin:
                         if dop_blank_path not in [t[0] for t in encode_targets] + [text_embedding_path]:
                             encode_targets.append((dop_blank_path, file_item.get_dop_dropout_caption()))
                 # only process if not saved to disk
-                encode_targets = [t for t in encode_targets if not os.path.exists(t[0])]
+                encode_targets = [t for t in encode_targets if not is_valid_cache(t[0])]
                 if len(encode_targets) > 0:
                     # load if not loaded
                     if not did_move:
@@ -3671,7 +3697,7 @@ class TextEmbeddingCachingMixin:
                         dopsd_blank_path = file_item.get_dopsd_blank_text_embedding_path(recalculate=True)
                         if dopsd_blank_path != dopsd_targets[0][0]:
                             dopsd_targets.append((dopsd_blank_path, file_item.get_dopsd_dropout_caption()))
-                    dopsd_targets = [t for t in dopsd_targets if not os.path.exists(t[0])]
+                    dopsd_targets = [t for t in dopsd_targets if not is_valid_cache(t[0])]
                     if len(dopsd_targets) > 0:
                         if not did_move:
                             self.sd.set_device_state_preset('cache_text_encoder')
@@ -3715,7 +3741,7 @@ class TextEmbeddingCachingMixin:
                         for slot in slots:
                             cache_path = file_item.get_dopsd_other_text_embedding_path(slot["pair_key"])
                             slot["embed_path"] = cache_path
-                            if os.path.exists(cache_path):
+                            if is_valid_cache(cache_path):
                                 continue
                             partner = by_key.get(slot["pair_key"])
                             if partner is None:
@@ -3833,7 +3859,7 @@ class CLIPCachingMixin:
                 hash_str = hash_str.replace('=', '')
 
                 uncond_path = os.path.join(clip_vision_cache_path, f'uncond_{hash_str}_{i}.safetensors')
-                if os.path.exists(uncond_path):
+                if is_valid_cache(uncond_path):
                     # skip it
                     unconditional_paths.append(uncond_path)
                     continue
@@ -3888,7 +3914,7 @@ class CLIPCachingMixin:
 
                 embedding_path = file_item.get_clip_vision_embeddings_path(recalculate=True)
                 # check if it is saved to disk already
-                if not os.path.exists(embedding_path):
+                if not is_valid_cache(embedding_path):
                     # load the image first
                     file_item.load_clip_image()
                     # add batch dimension

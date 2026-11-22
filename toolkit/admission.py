@@ -29,6 +29,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Optional
 
+from toolkit.buckets import native_resolution_conflicts
 from toolkit.perceptual_config_compat import (
     DEPTH_PREVIEW_ONLY_MESSAGE,
     IDENTITY_MODE_MESSAGE,
@@ -979,6 +980,16 @@ def _validate_process(process: Mapping[str, Any], process_index: int, collector:
             "Set cache_text_embeddings consistently for every dataset, or disable it for all datasets.",
         )
     for index, ds in enumerate(datasets):
+        if _bool(ds.get("native_resolution")):
+            conflicts = native_resolution_conflicts(ds)
+            if conflicts:
+                dataset_field = f"{p}.datasets[{index}]"
+                collector.add(
+                    "admission.native_resolution",
+                    [f"{dataset_field}.native_resolution"] + [f"{dataset_field}.{name}" for name in conflicts],
+                    "Native resolution requires unmodified still images. Incompatible settings: " + ", ".join(conflicts),
+                    "Use buckets, scale 1.0, and one frame. Disable conflicting options or turn off native resolution.",
+                )
         if (_bool(ds.get("cache_latents")) or _bool(ds.get("cache_latents_to_disk"))) and (
             _list(ds.get("augments")) or _list(ds.get("augmentations"))
         ):

@@ -1,3 +1,4 @@
+import type { HTMLAttributes } from 'react';
 import Loading from './Loading';
 import classNames from 'classnames';
 
@@ -18,6 +19,7 @@ interface TableProps {
   isLoading: boolean;
   theadClassName?: string;
   onRefresh: () => void;
+  getRowProps?: (row: TableRow) => HTMLAttributes<HTMLTableRowElement>;
 }
 
 export default function UniversalTable({
@@ -26,6 +28,7 @@ export default function UniversalTable({
   isLoading,
   theadClassName = 'text-gray-400',
   onRefresh = () => {},
+  getRowProps,
 }: TableProps) {
   return (
     <div className="w-full bg-gray-900 rounded-md shadow-md">
@@ -60,8 +63,10 @@ export default function UniversalTable({
                 // Style for alternating rows
                 const rowClass = index % 2 === 0 ? 'bg-gray-900' : 'bg-gray-800';
 
+                const { className, ...rowProps } = getRowProps?.(row) ?? {};
                 return (
-                  <tr key={row.id ?? index} className={`${rowClass} border-b border-gray-700 hover:bg-gray-700`}>
+                  <tr {...rowProps} key={row.id ?? index}
+                    className={classNames(rowClass, 'border-b border-gray-700 hover:bg-gray-700', className)}>
                     {columns.map(column => (
                       <td key={column.key} className={classNames('px-3 py-2', column.className)}>
                         {column.render ? column.render(row) : row[column.key]}
