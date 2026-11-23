@@ -1171,11 +1171,22 @@ class BaseSDTrainProcess(BaseTrainProcess):
             "embedding": ("save_format",),
             "adapter": ("test_img_path",),
     }
+    # v6: per-image adaptive LR fields are dropped only while the watcher is
+    #     observational on that side (_drop_observational_adaptive_lr): with
+    #     per_image_adaptive_lr off, or stats-only on (stats-only wins), the
+    #     watcher only reads detached losses (SDTrainer observe), never writes
+    #     a multiplier (train loop / _setup_recaption skip stats-only),
+    #     uses_adaptive_lr_step_scale is False, and recaption is forced to
+    #     proposals-only (_setup_recaption), so no caption the run reads
+    #     changes. Live adaptive LR, and recaption under it, stay in the digest.
+    _RESUME_RECIPE_EXCLUSIONS_V5 = {
+        **_RESUME_RECIPE_EXCLUSIONS_V4,
+        "train": _RESUME_RECIPE_EXCLUSIONS_V4["train"] + ("loss_reporting",),
+    }
     _RESUME_RECIPE_EXCLUSIONS = (
-        {  # v5 (plus _drop_companion_derived_share, applied for version 0 only)
-            **_RESUME_RECIPE_EXCLUSIONS_V4,
-            "train": _RESUME_RECIPE_EXCLUSIONS_V4["train"] + ("loss_reporting",),
-        },
+        # v6 (plus _drop_observational_adaptive_lr, version 0 only)
+        _RESUME_RECIPE_EXCLUSIONS_V5,
+        _RESUME_RECIPE_EXCLUSIONS_V5,  # v5 (plus _drop_companion_derived_share, versions 0-1)
         _RESUME_RECIPE_EXCLUSIONS_V4,  # v4
         {  # v3
             # training_maps fields postdate v3 states; exclude so a current
@@ -1210,12 +1221,39 @@ class BaseSDTrainProcess(BaseTrainProcess):
         if trains:
             recipe.pop("share", None)
 
+    _ADAPTIVE_LR_RECIPE_FIELDS = (
+        "per_image_adaptive_lr",
+        "per_image_adaptive_lr_stats_only",
+        "per_image_adaptive_lr_window_steps",
+        "per_image_adaptive_lr_warmup_windows",
+        "per_image_adaptive_lr_mode",
+        "per_image_adaptive_lr_recaption",
+    )
+
+    @staticmethod
+    def _drop_observational_adaptive_lr(recipe: dict) -> None:
+        """v6: drop the adaptive-LR fields when the watcher cannot touch the
+        trajectory on this side (see the v6 note above). Each side is
+        normalized on its own, so live adaptive LR on either side still
+        differs from an observational side and is refused."""
+        train = recipe.get("train")
+        if not isinstance(train, dict):
+            return
+        if train.get("per_image_adaptive_lr") and not train.get("per_image_adaptive_lr_stats_only"):
+            return
+        for field in BaseSDTrainProcess._ADAPTIVE_LR_RECIPE_FIELDS:
+            train.pop(field, None)
+        if not train:
+            recipe.pop("train", None)
+
     @staticmethod
     def _apply_resume_recipe_exclusions(recipe, *, version: int = 0):
         excluded = BaseSDTrainProcess._RESUME_RECIPE_EXCLUSIONS[version]
         recipe = copy.deepcopy(recipe)
-        if isinstance(recipe, dict) and version == 0:
+        if isinstance(recipe, dict) and version <= 1:
             BaseSDTrainProcess._drop_companion_derived_share(recipe)
+        if isinstance(recipe, dict) and version == 0:
+            BaseSDTrainProcess._drop_observational_adaptive_lr(recipe)
         if isinstance(recipe, dict):
             for section, fields in excluded.items():
                 if not fields:

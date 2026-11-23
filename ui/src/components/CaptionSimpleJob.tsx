@@ -436,11 +436,13 @@ const CaptionSimpleJob: React.FC<Props> = ({ jobConfig, setJobConfig, gpuIDs, se
                 onChange={value => setJobConfig(value, 'config.process[0].caption.low_vram')}
               />
             )}
-            <Checkbox
-              label="Recaption"
-              checked={jobConfig.config.process[0].caption.recaption}
-              onChange={value => setJobConfig(value, 'config.process[0].caption.recaption')}
-            />
+            {!jobConfig.config.process[0].caption.only_files?.length && (
+              <Checkbox
+                label="Recaption"
+                checked={jobConfig.config.process[0].caption.recaption}
+                onChange={value => setJobConfig(value, 'config.process[0].caption.recaption')}
+              />
+            )}
             {!selectedCaptionOption?.noCompile && (
               <Checkbox
                 label="Compile Models"

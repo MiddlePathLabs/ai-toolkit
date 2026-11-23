@@ -592,6 +592,8 @@ export interface CaptionProcessConfig {
     extensions: string[];
     path_to_caption: string;
     recaption: boolean;
+    // caption only these files under path_to_caption (always recaptioned)
+    only_files?: string[];
     compile?: boolean;
     caption_prompt?: string;
     max_res?: number;

@@ -43,6 +43,9 @@ class CaptionConfig:
         self.low_vram = kwargs.get("low_vram", False)
         self.caption_extension = kwargs.get("caption_extension", "txt")
         self.recaption = kwargs.get("recaption", False)
+        # optional subset of files under path_to_caption to caption (the UI's
+        # per-image "Re-caption"); listed files are always recaptioned
+        self.only_files = [str(f) for f in (kwargs.get("only_files", None) or []) if f]
         self.max_res = kwargs.get("max_res", 512)
         self.max_new_tokens = kwargs.get("max_new_tokens", 128)
         self.thinking = kwargs.get("thinking", False)
@@ -209,6 +212,19 @@ class BaseCaptioner(BaseExtensionProcess):
                     self.file_paths.append(full_path)
         # sort
         self.file_paths.sort()
+        if self.caption_config.only_files:
+            # same discovery rules as a full run (extensions, skipped dirs), then keep
+            # only the requested files; anything outside path_to_caption never matches
+            wanted = {os.path.normcase(os.path.realpath(f)) for f in self.caption_config.only_files}
+            self.file_paths = [
+                f for f in self.file_paths if os.path.normcase(os.path.realpath(f)) in wanted
+            ]
+            print(f"Captioning {len(self.file_paths)} of {len(wanted)} requested file(s)")
+            if not self.file_paths:
+                raise ValueError(
+                    "None of the requested files are captionable files under path_to_caption"
+                )
+            return
         # it not recaption, remove the ones with captions
         if not self.caption_config.recaption:
             filtered_file_paths = []

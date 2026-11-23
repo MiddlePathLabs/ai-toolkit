@@ -1,5 +1,5 @@
 import React, { useEffect, useState, ReactNode, KeyboardEvent, useRef } from 'react';
-import { FaTrashAlt, FaPlay, FaMusic } from 'react-icons/fa';
+import { FaTrashAlt, FaPlay, FaMusic, FaMagic } from 'react-icons/fa';
 import { openConfirm } from './ConfirmModal';
 import classNames from 'classnames';
 import { apiClient } from '@/utils/api';
@@ -15,6 +15,7 @@ interface DatasetImageCardProps {
   className?: string;
   onDelete?: () => void;
   onImageClick?: () => void;
+  onRecaption?: () => void;
   captionRefreshKey?: number;
   observerRoot?: Element | null;
   rootMargin?: string;
@@ -29,6 +30,7 @@ const DatasetImageCard: React.FC<DatasetImageCardProps> = ({
   className = '',
   onDelete = () => {},
   onImageClick,
+  onRecaption,
   captionRefreshKey = 0,
   observerRoot = null,
   rootMargin = '200px 0px',
@@ -209,7 +211,7 @@ const DatasetImageCard: React.FC<DatasetImageCardProps> = ({
   const isCaptionCurrent = caption.trim() === savedCaption;
 
   return (
-    <div ref={cardRef} className={`flex flex-col ${className}`}>
+    <div ref={cardRef} className={`group flex flex-col ${className}`}>
       <div className="relative w-full" style={{ paddingBottom: '100%' }}>
         <div
           className={classNames('absolute inset-0 rounded-t-lg shadow-md bg-gray-900', {
@@ -272,6 +274,18 @@ const DatasetImageCard: React.FC<DatasetImageCardProps> = ({
           )}
           {children && <div className="absolute inset-0 flex items-center justify-center">{children}</div>}
           <div className="absolute top-1 right-1 flex space-x-2 z-10">
+            {onRecaption && (
+              <button
+                type="button"
+                className="bg-gray-800 rounded-full p-2 hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 focus-visible:opacity-100"
+                title={isAutoCaptioning ? 'A caption job is already running for this dataset' : 'Re-caption this file'}
+                aria-label="Re-caption this file"
+                disabled={isAutoCaptioning}
+                onClick={onRecaption}
+              >
+                <FaMagic />
+              </button>
+            )}
             <button
               className="bg-gray-800 rounded-full p-2"
               onClick={() => {

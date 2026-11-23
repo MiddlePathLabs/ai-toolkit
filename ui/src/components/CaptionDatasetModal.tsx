@@ -23,6 +23,8 @@ export interface CaptionDatasetModalState {
   jobId?: string | null;
   cloneId?: string | null;
   defaultCaptionExt?: string;
+  // re-caption just these files; settings start from this dataset's last caption job
+  onlyFiles?: string[] | null;
   onClose?: () => void;
 }
 
@@ -31,7 +33,12 @@ export const captionDatasetModalState = createGlobalState<CaptionDatasetModalSta
 export const openCaptionDatasetModal = (
   datasetPath: string,
   onClose?: () => void,
-  options?: { jobId?: string | null; cloneId?: string | null; defaultCaptionExt?: string },
+  options?: {
+    jobId?: string | null;
+    cloneId?: string | null;
+    defaultCaptionExt?: string;
+    onlyFiles?: string[] | null;
+  },
 ) => {
   captionDatasetModalState.set({
     datasetPath,
@@ -39,7 +46,16 @@ export const openCaptionDatasetModal = (
     jobId: options?.jobId ?? null,
     cloneId: options?.cloneId ?? null,
     defaultCaptionExt: options?.defaultCaptionExt,
+    onlyFiles: options?.onlyFiles?.length ? options.onlyFiles : null,
   });
+};
+
+const applyOnlyFiles = (config: CaptionJobConfig, datasetPath: string, onlyFiles: string[]) => {
+  const caption = config.config.process[0].caption;
+  caption.path_to_caption = datasetPath;
+  caption.only_files = [...onlyFiles];
+  caption.recaption = true;
+  return config;
 };
 
 export const CaptionDatasetModal: React.FC = () => {
@@ -56,7 +72,8 @@ export const CaptionDatasetModal: React.FC = () => {
   const isSavingRef = useRef(false);
   const [isSaving, setIsSaving] = useState(false);
   const showGPUSelect = !isMac();
-  const isLoadingExistingJob = !!(modalInfo?.jobId || modalInfo?.cloneId) && !hasLoadedExistingJob;
+  const onlyFiles = modalInfo?.onlyFiles ?? null;
+  const isLoadingExistingJob = !!(modalInfo?.jobId || modalInfo?.cloneId || onlyFiles) && !hasLoadedExistingJob;
   const showLoadingOverlay = isLoadingExistingJob || isSaving;
 
   useFromNull(() => {
@@ -75,6 +92,28 @@ export const CaptionDatasetModal: React.FC = () => {
     if (modalInfo?.defaultCaptionExt) {
       setJobConfig(modalInfo.defaultCaptionExt, 'config.process[0].caption.caption_extension');
     }
+    if (modalInfo?.onlyFiles) {
+      setJobConfig([...modalInfo.onlyFiles], 'config.process[0].caption.only_files');
+      setJobConfig(true, 'config.process[0].caption.recaption');
+    }
+  }, [modalInfo]);
+
+  // single-file re-caption: start from the settings of this dataset's last caption job
+  useEffect(() => {
+    if (!modalInfo?.onlyFiles || modalInfo.jobId || modalInfo.cloneId) return;
+    const { datasetPath, onlyFiles: files } = modalInfo;
+    apiClient
+      .get('/api/jobs', { params: { job_ref: datasetPath } })
+      .then(res => res.data)
+      .then(data => {
+        if (!data || data.job_type !== 'caption' || !data.job_config) return;
+        const previous = JSON.parse(data.job_config) as CaptionJobConfig;
+        if (!previous?.config?.process?.[0]?.caption) return;
+        setGpuIDs(data.gpu_ids);
+        setJobConfig(applyOnlyFiles(previous, datasetPath, files));
+      })
+      .catch(error => console.error('Error fetching last caption job:', error))
+      .finally(() => setHasLoadedExistingJob(true));
   }, [modalInfo]);
 
   // clone existing caption job
@@ -140,14 +179,18 @@ export const CaptionDatasetModal: React.FC = () => {
     setIsSaving(true);
 
     const isEdit = !!modalInfo.jobId;
+    // the Advanced tab can rewrite the config; keep a single-file run single-file
+    const configToSave = modalInfo.onlyFiles
+      ? applyOnlyFiles(objectCopy(jobConfig), modalInfo.datasetPath, modalInfo.onlyFiles)
+      : jobConfig;
 
     apiClient
       .post('/api/jobs', {
         id: isEdit ? modalInfo.jobId : null,
         name: isEdit && existingJobName ? existingJobName : uuidv4(),
         gpu_ids: gpuIDs,
-        job_config: jobConfig,
-        ...(activeTab === 'advanced' && rawYaml !== undefined ? { raw_yaml: rawYaml } : {}),
+        job_config: configToSave,
+        ...(activeTab === 'advanced' && rawYaml !== undefined && !modalInfo.onlyFiles ? { raw_yaml: rawYaml } : {}),
         job_type: 'caption',
         job_ref: modalInfo.datasetPath,
       })
@@ -182,8 +225,19 @@ export const CaptionDatasetModal: React.FC = () => {
     }`;
 
   return (
-    <Modal isOpen={open} onClose={handleClose} title="Caption Dataset" size={activeTab === 'advanced' ? 'xl' : 'lg'}>
+    <Modal
+      isOpen={open}
+      onClose={handleClose}
+      title={onlyFiles ? (onlyFiles.length === 1 ? 'Re-caption Image' : `Re-caption ${onlyFiles.length} Files`) : 'Caption Dataset'}
+      size={activeTab === 'advanced' ? 'xl' : 'lg'}
+    >
       <div className="relative space-y-4 text-gray-200">
+        {onlyFiles && (
+          <p className="text-sm text-gray-400 break-all">
+            Replaces the caption for {onlyFiles.length === 1 ? onlyFiles[0].replace(/^.*[\\/]/, '') : `${onlyFiles.length} files`}.
+            Settings start from this dataset&apos;s last caption job.
+          </p>
+        )}
         {showLoadingOverlay && (
           <div className="absolute -left-6 -right-6 -top-4 -bottom-4 z-10 flex items-center justify-center backdrop-blur-sm bg-gray-900/40">
             <Loader2 className="w-10 h-10 text-blue-400 animate-spin" />

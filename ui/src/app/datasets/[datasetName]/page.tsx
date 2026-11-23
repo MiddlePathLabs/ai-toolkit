@@ -13,6 +13,7 @@ import { apiClient } from '@/utils/api';
 import useSettings from '@/hooks/useSettings';
 import { pathJoin } from '@/utils/basic';
 import AutoCaptionButton from '@/components/AutoCaptionButton';
+import { openCaptionDatasetModal } from '@/components/CaptionDatasetModal';
 import DatasetActionBar from '@/components/DatasetActionBar';
 import CaptionMonitor from '@/components/CaptionMonitor';
 import { CreatableSelectInput } from '@/components/formInputs';
@@ -195,6 +196,12 @@ export default function DatasetPage({ params }: { params: Promise<{ datasetName:
                   imageUrl={img.img_path}
                   onDelete={() => refreshImageList(datasetName)}
                   onImageClick={() => setSelectedImgPath(img.img_path)}
+                  onRecaption={() =>
+                    openCaptionDatasetModal(`${pathJoin(settings.DATASETS_FOLDER, datasetName)}`, undefined, {
+                      defaultCaptionExt: captionExt,
+                      onlyFiles: [img.img_path],
+                    })
+                  }
                   captionRefreshKey={captionRefreshKeys[img.img_path] || 0}
                   observerRoot={scrollParent}
                   captionExt={captionExt}

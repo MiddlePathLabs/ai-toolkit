@@ -321,3 +321,21 @@ else:
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "STOPPED" in result.stdout
+
+
+def test_only_files_limits_and_forces_recaption(tmp_path):
+    for name in ("a.png", "b.png", "c.png"):
+        Image.new("RGB", (8, 8)).save(tmp_path / name)
+        (tmp_path / name).with_suffix(".txt").write_text("existing", encoding="utf-8")
+    outside = tmp_path.parent / f"{tmp_path.name}_outside.png"
+    Image.new("RGB", (8, 8)).save(outside)
+    cap = _make(tmp_path, "http://127.0.0.1:1/v1",
+                only_files=[str(tmp_path / "b.png"), str(outside)])
+    cap.find_files()
+    # b already has a caption but is listed, so it is recaptioned; the file
+    # outside path_to_caption never matches
+    assert [Path(p).name for p in cap.file_paths] == ["b.png"]
+
+    cap = _make(tmp_path, "http://127.0.0.1:1/v1", only_files=[str(outside)])
+    with pytest.raises(ValueError, match="requested files"):
+        cap.find_files()
