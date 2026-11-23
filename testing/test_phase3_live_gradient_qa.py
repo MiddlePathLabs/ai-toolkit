@@ -402,6 +402,8 @@ def test_normal_real_forward_is_differentiable():
 def test_face_id_onnx_conversion_and_forward_is_differentiable():
     """Build a tiny ONNX, run it through the deployed _onnx_to_torch path,
     then exercise DifferentiableFaceEncoder.forward preprocessing."""
+    # face_id's deps are an optional install (requirements_perceptual.txt)
+    pytest.importorskip("onnx2torch")
     from toolkit.face_id import _onnx_to_torch
 
     # Linear-only graph: F.normalize exports ONNX Clip with empty min/max
