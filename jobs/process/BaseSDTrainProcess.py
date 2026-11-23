@@ -1096,6 +1096,16 @@ class BaseSDTrainProcess(BaseTrainProcess):
     # an exclusion was broadened keep matching until they are re-saved with the
     # current identity.
     #
+    # v5: train.loss_reporting only records detached per-image loss/timestep
+    #     rows for the UI (no RNG, no math on the loss; report_prompts are the
+    #     conditioned prompts passed either way). A `share` block under a
+    #     training companion is derived by SDTrainer (lead_share_block) from
+    #     the companion section -- already in the digest -- plus the output
+    #     path, and is written into self.config AFTER the resume gate runs, so
+    #     saved snapshots carried it while the next launch did not (every
+    #     companion-helper run was unresumable). Manual share is refused in
+    #     that mode, so the section is dropped exactly then
+    #     (_drop_companion_derived_share).
     # v4: fields proven trajectory-neutral by the 2026-10-11 whitelist audit
     #     (proofs with file:line cites live in the workspace doc
     #     resume_recipe_whitelist_audit.md). train.gradient_checkpointing is a
@@ -1127,8 +1137,7 @@ class BaseSDTrainProcess(BaseTrainProcess):
     # alternation (is_sample_step/is_save_step in the step loop), so editing
     # them on a run WITH a regularization dataset moves the data stream
     # despite the exclusions below.
-    _RESUME_RECIPE_EXCLUSIONS = (
-        {  # v4
+    _RESUME_RECIPE_EXCLUSIONS_V4 = {
             "train": (
                 "resume_mode", "steps",
                 "gradient_checkpointing",
@@ -1161,7 +1170,13 @@ class BaseSDTrainProcess(BaseTrainProcess):
             "subject_mask": ("save_debug_previews",),
             "embedding": ("save_format",),
             "adapter": ("test_img_path",),
+    }
+    _RESUME_RECIPE_EXCLUSIONS = (
+        {  # v5 (plus _drop_companion_derived_share, applied for version 0 only)
+            **_RESUME_RECIPE_EXCLUSIONS_V4,
+            "train": _RESUME_RECIPE_EXCLUSIONS_V4["train"] + ("loss_reporting",),
         },
+        _RESUME_RECIPE_EXCLUSIONS_V4,  # v4
         {  # v3
             # training_maps fields postdate v3 states; exclude so a current
             # config (which materializes the defaults) still matches them
@@ -1180,9 +1195,27 @@ class BaseSDTrainProcess(BaseTrainProcess):
     )
 
     @staticmethod
+    def _drop_companion_derived_share(recipe: dict) -> None:
+        """v5: drop `share` when a training companion derives it (see the v5
+        note above); a share block on any other run stays in the digest."""
+        companion = recipe.get("companion")
+        if not isinstance(companion, dict) or "share" not in recipe:
+            return
+        from toolkit.companion import CompanionConfig
+
+        try:
+            trains = CompanionConfig(**companion).trains
+        except Exception:
+            return
+        if trains:
+            recipe.pop("share", None)
+
+    @staticmethod
     def _apply_resume_recipe_exclusions(recipe, *, version: int = 0):
         excluded = BaseSDTrainProcess._RESUME_RECIPE_EXCLUSIONS[version]
         recipe = copy.deepcopy(recipe)
+        if isinstance(recipe, dict) and version == 0:
+            BaseSDTrainProcess._drop_companion_derived_share(recipe)
         if isinstance(recipe, dict):
             for section, fields in excluded.items():
                 if not fields:

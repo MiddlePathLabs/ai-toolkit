@@ -725,9 +725,9 @@ def test_recipe_identity_excludes_resume_mode_and_horizon_fields(tmp_path):
     host.config["sample"] = {"sample_every": 250, "samples": [{"prompt": "a test"}]}
     host.config["model"] = {"arch": "flux", "preview_lora_path": None}
     identity = host._resume_recipe_identity()
-    v3_identity = host._resume_recipe_identity(version=1)
-    v2_identity = host._resume_recipe_identity(version=2)
-    v1_identity = host._resume_recipe_identity(version=3)
+    v3_identity = host._resume_recipe_identity(version=2)
+    v2_identity = host._resume_recipe_identity(version=3)
+    v1_identity = host._resume_recipe_identity(version=4)
     assert v3_identity != identity  # the v4 fields were part of the v3 digest
     assert v2_identity != v3_identity  # sample/* was part of the v2 digest
     assert v1_identity != v2_identity  # horizon/retention fields were part of the v1 digest
@@ -753,28 +753,28 @@ def test_recipe_identity_excludes_resume_mode_and_horizon_fields(tmp_path):
     host.config["sample"] = {"sample_every": 250, "samples": [{"prompt": "a test"}]}
     host.config.pop("logging", None)
     host.config["model"]["preview_lora_path"] = None
-    assert host._resume_recipe_identity(version=1) == v3_identity
-    assert host._resume_recipe_identity(version=2) == v2_identity
-    assert host._resume_recipe_identity(version=3) == v1_identity
+    assert host._resume_recipe_identity(version=2) == v3_identity
+    assert host._resume_recipe_identity(version=3) == v2_identity
+    assert host._resume_recipe_identity(version=4) == v1_identity
     host.config["train"]["steps"] = 3000
-    assert host._resume_recipe_identity(version=3) != v1_identity  # v1 binds the horizon
+    assert host._resume_recipe_identity(version=4) != v1_identity  # v1 binds the horizon
     host.config["train"]["steps"] = 2000
     host.config["sample"] = {"sample_every": 250, "samples": [{"prompt": "rewritten"}]}
-    assert host._resume_recipe_identity(version=2) != v2_identity  # v2 binds sample/*
-    assert host._resume_recipe_identity(version=3) != v1_identity
+    assert host._resume_recipe_identity(version=3) != v2_identity  # v2 binds sample/*
+    assert host._resume_recipe_identity(version=4) != v1_identity
     host.config["sample"] = {"sample_every": 250, "samples": [{"prompt": "a test"}]}
     host.config["save"] = {"save_every": 250}
-    assert host._resume_recipe_identity(version=3) != v1_identity  # v1 binds retention
+    assert host._resume_recipe_identity(version=4) != v1_identity  # v1 binds retention
     host.config["save"] = {"save_every": 100, "max_step_saves_to_keep": 2}
     host.config["train"]["gradient_checkpointing"] = False
-    assert host._resume_recipe_identity(version=1) != v3_identity  # v3 binds gradient_checkpointing
-    assert host._resume_recipe_identity(version=2) != v2_identity
+    assert host._resume_recipe_identity(version=2) != v3_identity  # v3 binds gradient_checkpointing
+    assert host._resume_recipe_identity(version=3) != v2_identity
     host.config["train"]["gradient_checkpointing"] = True
 
     # trajectory-relevant fields re-key every digest version
     host.config["train"]["gradient_accumulation"] = 2
     assert host._resume_recipe_identity() != identity
-    assert host._resume_recipe_identity(version=3) != v1_identity
+    assert host._resume_recipe_identity(version=4) != v1_identity
     host.config["train"]["gradient_accumulation"] = 1
     host.config["train"]["lr"] = 5e-4
     assert host._resume_recipe_identity() != identity
@@ -855,7 +855,7 @@ def test_legacy_full_config_identity_state_still_resumes_and_migrates(tmp_path):
     previous.save(step=1)
     # rewrite the digest the pre-exclusion code would have stored (those
     # states predate recipe_config_snapshot, so drop it too)
-    legacy = previous._resume_recipe_identity(version=3)
+    legacy = previous._resume_recipe_identity(version=4)
     state = torch.load(previous._resume_state_path, weights_only=False)
     assert state["recipe_identity"] != legacy
     state["recipe_identity"] = legacy
@@ -928,7 +928,7 @@ def test_snapshot_accepts_states_saved_under_older_identity_rules(tmp_path):
     # simulate a state saved before sample was excluded: older digest, but the
     # snapshot is present (full pre-exclusion config)
     state = torch.load(previous._resume_state_path, weights_only=False)
-    state["recipe_identity"] = previous._resume_recipe_identity(version=2)
+    state["recipe_identity"] = previous._resume_recipe_identity(version=3)
     torch.save(state, previous._resume_state_path)
 
     model2, optimizer2, scheduler2, loader2 = _new_run(tmp_path, 64)
@@ -979,6 +979,81 @@ def test_v4_whitelisted_config_edits_do_not_block_resume(tmp_path, edit):
     edit(resumed.config)
     _restore(resumed)  # no raise
     assert resumed.step_num == resumed.completed_update_id == 1
+
+
+def _saved_then_resumed(tmp_path, seed, before, after):
+    """Save a raw state under config edit ``before``, then resume a fresh host
+    with ``after`` applied; returns the resumed host (raises on refusal)."""
+    model, optimizer, scheduler, loader = _new_run(tmp_path, seed)
+    previous = _host(tmp_path, model, optimizer, scheduler, loader, resume_mode="exact")
+    previous.config["train"]["steps"] = 10
+    before(previous.config)
+    _step(previous, model, iter(loader), None, None, 0.0)
+    previous.save(step=1)
+
+    model2, optimizer2, scheduler2, loader2 = _new_run(tmp_path, seed + 1)
+    resumed = _host(tmp_path, model2, optimizer2, scheduler2, loader2, resume_mode="continue")
+    resumed.config["train"]["steps"] = 10
+    after(resumed.config)
+    _restore(resumed)
+    return resumed
+
+
+@pytest.mark.parametrize("before,after", [(None, True), (True, False), (False, True)])
+def test_loss_reporting_toggle_does_not_block_resume(tmp_path, before, after):
+    # per-image loss rows are detached UI telemetry (v5)
+    def setter(value):
+        def edit(config):
+            if value is None:
+                config["train"].pop("loss_reporting", None)
+            else:
+                config["train"]["loss_reporting"] = value
+        return edit
+
+    resumed = _saved_then_resumed(tmp_path, 91, setter(before), setter(after))
+    assert resumed.step_num == resumed.completed_update_id == 1
+
+
+def test_companion_derived_share_block_does_not_block_resume(tmp_path):
+    # SDTrainer writes the lead's share block into self.config AFTER the resume
+    # gate, so the saved snapshot carries it and the next launch does not yet
+    companion = {"mode": "helper_previews", "gpu": "1", "frac": 0.5, "seed": 42}
+
+    def saved(config):
+        config["companion"] = dict(companion)
+        config["share"] = {
+            "enabled": True, "role": "lead", "dir": str(tmp_path / ".companion" / "share"),
+            "frac": 0.5, "seed": 42, "timeout_s": 900.0,
+            "adaptive": True, "catch_up": True, "wait_for_join": True,
+        }
+
+    def relaunch(config):
+        config["companion"] = dict(companion)
+
+    resumed = _saved_then_resumed(tmp_path, 93, saved, relaunch)
+    assert resumed.step_num == resumed.completed_update_id == 1
+
+
+def test_companion_change_or_manual_share_change_still_blocks_resume(tmp_path):
+    companion = {"mode": "helper_previews", "gpu": "1", "frac": 0.5, "seed": 42}
+
+    def saved(config):
+        config["companion"] = dict(companion)
+
+    def other_frac(config):
+        config["companion"] = dict(companion, frac=0.3)  # the share split moves
+
+    with pytest.raises(ValueError, match="companion"):
+        _saved_then_resumed(tmp_path / "frac", 95, saved, other_frac)
+
+    # a hand-written share block (no training companion) stays in the digest
+    def manual(frac):
+        def edit(config):
+            config["share"] = {"enabled": True, "role": "lead", "dir": "s", "frac": frac, "seed": 1}
+        return edit
+
+    with pytest.raises(ValueError, match="share"):
+        _saved_then_resumed(tmp_path / "manual", 97, manual(0.5), manual(0.4))
 
 
 def test_gradient_checkpointing_flip_refused_only_when_block_compile_selected(tmp_path):
