@@ -19,6 +19,7 @@ def make_trainer(params, **train_kwargs):
     trainer.train_config = TrainConfig(**train_kwargs)
     trainer.step_num = 0
     trainer.optimizer = None
+    trainer.device_torch = torch.device("cpu")
     return trainer
 
 
@@ -296,6 +297,7 @@ def make_hook_trainer(*, accumulating=False):
     )
     trainer.step_num = 0
     trainer.optimizer = torch.optim.AdamW([parameter], lr=0.01)
+    trainer.device_torch = torch.device("cpu")
     trainer.accelerator = RecordingAccelerator()
     trainer.sd = SimpleNamespace(is_multistage=False)
     trainer.steps_this_boundary = 0
@@ -307,6 +309,22 @@ def make_hook_trainer(*, accumulating=False):
     trainer.lr_scheduler = SimpleNamespace(step=lambda: None)
     trainer.timer = lambda _name: nullcontext()
     trainer.end_of_training_loop = lambda: None
+    # optimizer-update bookkeeping hook_train_loop keeps (set in __init__)
+    trainer.completed_update_id = 0
+    trainer.current_boundary_index = 0
+    trainer._last_optimizer_update_success = False
+    trainer._last_optimizer_update_skipped = False
+    trainer._optimizer_window_active = False
+    trainer._window_sample_total = 0
+    trainer._window_has_objective = False
+    trainer._post_step_active_ids = None
+    trainer._post_step_active_resolved = False
+    trainer.modality_router = None
+    trainer.optimizer_runtime = None
+    trainer._last_batches = []
+    trainer._id_sim_bins = {}
+    # post-update hook outside what these tests check (noise and Fisher stay real)
+    trainer._drain_w8a8_backward_diagnostics = lambda: None
 
     def train_single_accumulation(_batch, accum_scale=1.0):
         parameter.grad = torch.ones_like(parameter)
@@ -317,10 +335,15 @@ def make_hook_trainer(*, accumulating=False):
     return trainer, parameter
 
 
+def _one_sample_batch():
+    # hook_train_loop weights each micro-batch by its sample count
+    return SimpleNamespace(file_items=[object()])
+
+
 def test_hook_train_loop_emits_and_clears_all_noising_metrics():
     trainer, _parameter = make_hook_trainer()
 
-    loss_dict = trainer.hook_train_loop(object())
+    loss_dict = trainer.hook_train_loop(_one_sample_batch())
 
     assert loss_dict["loss"] == pytest.approx(1.25)
     assert loss_dict["grad_noise_norm"] > 0
@@ -342,7 +365,12 @@ def test_hook_train_loop_defers_noising_during_gradient_accumulation():
     trainer, parameter = make_hook_trainer(accumulating=True)
     before = parameter.detach().clone()
 
-    loss_dict = trainer.hook_train_loop(object())
+    loss_dict = trainer.hook_train_loop(_one_sample_batch())
 
     assert torch.equal(parameter, before)
-    assert list(loss_dict) == ["loss"]
+    # mid-window: no optimizer update, so no noise or Fisher metrics (the
+    # update-clock fields are reported on every step)
+    assert loss_dict["optimizer_update"] == 0
+    assert not {
+        "grad_noise_norm", "grad_noise_snr", "weight_noise_norm", "weight_norm", "fisher_trace",
+    } & set(loss_dict)

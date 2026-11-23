@@ -474,6 +474,7 @@ def test_first_and_regular_preview_prompts_are_fused_before_cache_encoding():
     trainer.first_sample_config = SampleConfig(prompts=["alice smiling"])
     trainer.save_root = "."
     trainer.trigger_word = None
+    trainer._preview_queue = None  # no companion GPU: previews render here
     encoded = []
 
     def encode(prompt):

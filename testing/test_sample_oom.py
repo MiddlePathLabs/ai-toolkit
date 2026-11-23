@@ -38,6 +38,11 @@ def _host(tmp_path, sd, param):
     host.embedding = None
     host.trigger_word = None
     host.logger = SimpleNamespace(log_image=lambda *a, **k: None)
+    host._preview_queue = None  # no companion GPU: previews render here
+    host._sample_folder_override = None
+    host._sample_timestamp_override = None
+    host.isolation_config = None
+    host.training_maps = None
     sd.param = param
     host.sd = sd
     host.ema = ExponentialMovingAverage([param], decay=0.5, use_num_updates=False)

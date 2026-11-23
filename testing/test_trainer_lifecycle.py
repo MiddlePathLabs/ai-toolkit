@@ -158,6 +158,7 @@ def _trainer_for_real_hook(
     trainer._inject_gradient_noise = lambda: None
     trainer._record_fisher_trace = lambda: None
     trainer._inject_weight_noise = lambda: None
+    trainer._drain_w8a8_backward_diagnostics = lambda: None
     trainer._last_batches = []
     trainer._id_sim_bins = {}
 

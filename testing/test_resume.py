@@ -477,6 +477,21 @@ def _loop_host(tmp_path, model, optimizer, scheduler, loader, *, resume_mode="ex
     host._inject_gradient_noise = lambda: None
     host._inject_weight_noise = lambda: None
     host._record_fisher_trace = lambda: None
+    host._drain_w8a8_backward_diagnostics = lambda: None
+    # two-GPU share and second-GPU companion: off for these single-process runs
+    host._share = None
+    host._companion_worker = None
+    host._preview_queue = None
+    # loop state __init__/setup normally provide (defaults: reporting off)
+    host.record_loss_examples = False
+    host.loss_report_rows = None
+    host.additional_logs = {}
+    host.writer = None
+    host._adaptive_lr_window_steps = 1
+    host.recaption = None  # no live recaptioning
+    host._optimizer_window_active = False
+    host._window_sample_total = 0
+    host._window_has_objective = False
     host._last_optimizer_update_success = False
     host._last_optimizer_update_skipped = False
     host.end_step_hook = lambda: None

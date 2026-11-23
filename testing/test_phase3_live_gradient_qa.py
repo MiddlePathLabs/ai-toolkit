@@ -241,6 +241,8 @@ def test_end_to_end_vae_anchor_updates_lora():
     nn.Module.__init__(enc)
     enc._features = {}
     enc._hooks = []
+    # the injected toy encoder is not the real VAE: skip its output contract
+    enc._contract_validated = False
 
     class _Down(nn.Module):
         def __init__(self):

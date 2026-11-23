@@ -5154,7 +5154,7 @@ class SDTrainer(BaseSDTrainProcess):
             return self.train_llm_accumulation(batch, accum_scale=accum_scale)
         do_dop = dop_selected(
             getattr(self, "isolation_config", None),
-            self.completed_update_id,
+            self._completed_update_clock(),
             self.train_config.diff_output_preservation,
         )
         if getattr(self, "isolation_config", None) is not None:

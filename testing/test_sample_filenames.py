@@ -1,16 +1,20 @@
 """Sample filenames preserve configured columns across EMA and raw passes."""
 
 import ast
+import copy
 import json
 import os
 import random
 import re
 import tempfile
+import traceback
 from pathlib import Path
 from types import MethodType, SimpleNamespace
 
 import pytest
 import torch
+
+from toolkit.util.eager_stance import force_eager_stance
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -67,10 +71,15 @@ def _sample_process(
         "ClipVisionAdapter": type("ClipVisionAdapter", (), {}),
         "CustomAdapter": type("CustomAdapter", (), {}),
         "PreviewStateRestorationError": type("PreviewStateRestorationError", (RuntimeError,), {}),
+        # module globals the sample path uses since the compile/companion work
+        "_force_eager_stance": force_eager_stance,
+        "copy": copy,
+        "traceback": traceback,
+        "print_event": lambda *_: None,
     })
     sample_methods = _load_methods(
         "jobs/process/BaseSDTrainProcess.py", "BaseSDTrainProcess",
-        {"sample", "_sample"}, namespace,
+        {"sample", "_sample", "_sample_with_state", "_previews_offloaded"}, namespace,
     )
     prompts = ["a sample" for _ in range(prompt_count)]
     prompts[1] = "raw override --seed 77 --steps 9"
@@ -78,7 +87,7 @@ def _sample_process(
     samples = [
         SimpleNamespace(
             raw_weights=i % 2 == 1, seed=-1 if i == 0 else None,
-            width=64, height=64, neg="", guidance_scale=1.0, sample_steps=4,
+            width=64, height=64, neg="", guidance_scale=1.0, sample_steps=4, sigmas=None,
             network_multiplier=1.0, num_frames=1, fps=15, duration=None,
             ctrl_img=None, ctrl_idx=0, ctrl_img_1=None, ctrl_img_2=None,
             ctrl_img_3=None,
@@ -121,7 +130,16 @@ def _sample_process(
         sd=SimpleNamespace(generate_images=generate_images),
         post_process_generate_image_config_list=postprocess or (lambda configs: configs),
     )
-    process._sample = MethodType(sample_methods["_sample"], process)
+    # sample() asks whether previews are offloaded to a companion GPU (no
+    # queue here: render locally) and renders through _sample_with_state
+    process._preview_queue = None
+    # set in __init__: no companion render redirecting the folder or timestamp
+    process._sample_folder_override = None
+    process._sample_timestamp_override = None
+    process.isolation_config = None
+    process.training_maps = None
+    for name in ("_sample", "_sample_with_state", "_previews_offloaded"):
+        setattr(process, name, MethodType(sample_methods[name], process))
     sample_methods["sample"](process, step=42, is_first=first)
     return generated, modes
 

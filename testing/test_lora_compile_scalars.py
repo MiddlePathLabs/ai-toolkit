@@ -8,6 +8,7 @@ from toolkit.lora_special import LoRAModule
 from toolkit.lycoris_special import LoConSpecialModule
 from toolkit.models.DoRA import DoRAModule
 from toolkit.models.lokr import LokrModule
+from toolkit.network_mixins import ToolkitNetworkMixin
 
 
 class _Network:
@@ -16,6 +17,9 @@ class _Network:
     is_active = True
     is_merged_in = False
     _multiplier = 1.0
+    _cfg_branches = None
+    # the real expansion LoRAModule.forward calls (reads torch_multiplier)
+    multiplier_for_batch = ToolkitNetworkMixin.multiplier_for_batch
 
 
 def _linear(device=None, dtype=None):
