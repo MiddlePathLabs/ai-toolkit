@@ -504,6 +504,9 @@ class RecaptionConfig:
         self.on_give_up: str = on_give_up
         # write captions as <stem>.recaption_proposal.txt instead of applying them
         self.proposals_only: bool = bool(kwargs.get('proposals_only', False))
+        # Stats Only defaults to proposals; only an explicit `proposals_only: false`
+        # opts into applying captions live there (which then changes training)
+        self.apply_under_stats_only: bool = kwargs.get('proposals_only', None) is False
         # optional override for the base caption instruction
         self.caption_prompt = kwargs.get('caption_prompt', None) or None
         # OpenAI-compatible endpoint (same fields as the OpenAICaptioner caption config)

@@ -238,7 +238,9 @@ const docs: { [key: string]: ConfigDoc } = {
         / healthy verdicts and per-resolution average loss lines still print each window, but no adaptive loss
         multiplier or optimizer-update scaling is applied. Useful for inspecting what the classifier would do on
         your dataset before committing to it. If auto-recaption is enabled, suggested captions are written as
-        proposals only; they never change the captions used for training. Stats Only wins if both modes are on.
+        proposals by default and don&apos;t change the captions used for training. Untick Proposals Only to apply them
+        live; that run is then no longer identical to training without the watcher. Stats Only wins if both modes are
+        on.
       </>
     ),
   },
@@ -254,10 +256,10 @@ const docs: { [key: string]: ConfigDoc } = {
         files are also backed up as <code>&lt;caption file&gt;.orig</code>; JSON sources get a{' '}
         <code>&lt;source file&gt;.orig</code> snapshot of the entire JSON file, not a separate caption per image.
         To restore the original captions recorded in the state file, run{' '}
-        <code>python -m toolkit.recaption revert &lt;output folder&gt;/recaption_state.json</code>. Adaptive LR Stats Only
-        or Cache Text Embeddings (including dataset-level caching) forces proposals only: new captions are not
-        applied to the dataset or training. With cached embeddings, the text encoder is unloaded and cannot encode
-        new captions mid-run. By default, no recaptions start in the last 25% of the run.
+        <code>python -m toolkit.recaption revert &lt;output folder&gt;/recaption_state.json</code>. Cache Text Embeddings
+        (including dataset-level caching) forces proposals only: the text encoder is unloaded and cannot encode new
+        captions mid-run. Adaptive LR Stats Only defaults to proposals only, but you can untick it to apply captions
+        live. By default, no recaptions start in the last 25% of the run.
       </>
     ),
   },
@@ -298,9 +300,10 @@ const docs: { [key: string]: ConfigDoc } = {
     description: (
       <>
         Writes each suggested caption next to the image as <code>.recaption_proposal.txt</code> and logs the old and new
-        text, but doesn't change your captions or training. Adaptive LR Stats Only or Cache Text Embeddings
-        (including dataset-level caching) forces this behavior even when <code>proposals_only</code> is false in the
-        job configuration. Turn off those modes to make this setting editable and allow live caption updates.
+        text, but doesn't change your captions or training. Cache Text Embeddings (including dataset-level caching)
+        forces this behavior even when <code>proposals_only</code> is false in the job configuration. Under Adaptive LR
+        Stats Only it is on by default; only an explicit <code>proposals_only: false</code> applies captions live, and
+        such a run can only be resumed with the same setting.
       </>
     ),
   },

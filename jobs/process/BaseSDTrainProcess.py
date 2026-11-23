@@ -1176,9 +1176,11 @@ class BaseSDTrainProcess(BaseTrainProcess):
     #     per_image_adaptive_lr off, or stats-only on (stats-only wins), the
     #     watcher only reads detached losses (SDTrainer observe), never writes
     #     a multiplier (train loop / _setup_recaption skip stats-only),
-    #     uses_adaptive_lr_step_scale is False, and recaption is forced to
+    #     uses_adaptive_lr_step_scale is False, and recaption defaults to
     #     proposals-only (_setup_recaption), so no caption the run reads
-    #     changes. Live adaptive LR, and recaption under it, stay in the digest.
+    #     changes. Live adaptive LR, and recaption under it, stay in the digest,
+    #     as does a stats-only recaption block that applies captions live
+    #     (enabled with an explicit proposals_only: false).
     _RESUME_RECIPE_EXCLUSIONS_V5 = {
         **_RESUME_RECIPE_EXCLUSIONS_V4,
         "train": _RESUME_RECIPE_EXCLUSIONS_V4["train"] + ("loss_reporting",),
@@ -1239,9 +1241,19 @@ class BaseSDTrainProcess(BaseTrainProcess):
         train = recipe.get("train")
         if not isinstance(train, dict):
             return
-        if train.get("per_image_adaptive_lr") and not train.get("per_image_adaptive_lr_stats_only"):
+        stats_only = bool(train.get("per_image_adaptive_lr_stats_only"))
+        if train.get("per_image_adaptive_lr") and not stats_only:
             return
+        recaption = train.get("per_image_adaptive_lr_recaption")
+        # Conservative: kept even when cached text embeddings would still force
+        # proposals at run time.
+        applies_live = (
+            stats_only and isinstance(recaption, dict)
+            and bool(recaption.get("enabled")) and recaption.get("proposals_only", None) is False
+        )
         for field in BaseSDTrainProcess._ADAPTIVE_LR_RECIPE_FIELDS:
+            if applies_live and field == "per_image_adaptive_lr_recaption":
+                continue
             train.pop(field, None)
         if not train:
             recipe.pop("train", None)
@@ -2286,11 +2298,15 @@ class BaseSDTrainProcess(BaseTrainProcess):
                       "so captions aren't used")
             return
         reason = None
-        if self.train_config.per_image_adaptive_lr_stats_only:
-            reason = "stats-only mode"
-        elif self.is_caching_text_embeddings:
+        if self.is_caching_text_embeddings:
             reason = ("text embeddings are cached and the text encoder is unloaded, so a new caption "
                       "can't be encoded mid-run; turn off Cache Text Embeddings to apply captions live")
+        elif self.train_config.per_image_adaptive_lr_stats_only:
+            if cfg.apply_under_stats_only:
+                print_acc("[recaption] stats-only with proposals_only: false: new captions are applied "
+                          "live, so this run's training is no longer identical to stats-only")
+            else:
+                reason = "stats-only mode (set proposals_only: false to apply captions live)"
         from toolkit.recaption import RecaptionManager, STATE_FILENAME, sync_peer_resets
         self._recaption_dataloader = dataloader
         try:

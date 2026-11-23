@@ -90,13 +90,18 @@ export default function SimpleJob({
   const trainConfig = jobConfig.config.process[0].train;
   const adaptiveLrEnabled = Boolean(trainConfig.per_image_adaptive_lr || trainConfig.per_image_adaptive_lr_stats_only);
   const recaptionConfig = trainConfig.per_image_adaptive_lr_recaption;
+  // cached embeddings can't encode a new caption mid-run, so proposals are forced
   const recaptionProposalsForced = Boolean(
-    trainConfig.per_image_adaptive_lr_stats_only ||
-      trainConfig.cache_text_embeddings ||
+    trainConfig.cache_text_embeddings ||
       jobConfig.config.process[0].datasets.some(
         dataset => 'cache_text_embeddings' in dataset && dataset.cache_text_embeddings,
       ),
   );
+  // Stats Only defaults to proposals; only an explicit false applies captions live
+  const recaptionStatsOnly = Boolean(trainConfig.per_image_adaptive_lr_stats_only);
+  const recaptionProposalsChecked =
+    recaptionProposalsForced ||
+    (recaptionStatsOnly ? recaptionConfig?.proposals_only !== false : Boolean(recaptionConfig?.proposals_only));
 
   const depthConfig = jobConfig.config.process[0].depth_consistency;
   const depthEnabled = (depthConfig?.loss_weight ?? 0) > 0;
@@ -1262,21 +1267,29 @@ export default function SimpleJob({
                     <Checkbox
                       label="Proposals Only (don't apply)"
                       className="pt-2"
-                      checked={recaptionProposalsForced || recaptionConfig?.proposals_only || false}
+                      checked={recaptionProposalsChecked}
                       disabled={recaptionProposalsForced}
                       docKey={'train.per_image_adaptive_lr_recaption.proposals_only'}
                       onChange={value =>
                         setJobConfig(
-                          value || undefined,
+                          recaptionStatsOnly ? (value ? undefined : false) : value || undefined,
                           'config.process[0].train.per_image_adaptive_lr_recaption.proposals_only',
                         )
                       }
                     />
-                    {recaptionProposalsForced && (
+                    {recaptionProposalsForced ? (
                       <p className="text-xs text-gray-400 pt-2">
-                        Proposals Only is required while Adaptive LR Stats Only or Cache Text Embeddings is on
-                        (including dataset-level caching). Suggested captions won't be applied.
+                        Proposals Only is required while Cache Text Embeddings is on (including dataset-level
+                        caching). Suggested captions won&apos;t be applied.
                       </p>
+                    ) : (
+                      recaptionStatsOnly &&
+                      !recaptionProposalsChecked && (
+                        <p className="text-xs text-amber-300 pt-2">
+                          New captions will be applied during training, so this run is no longer a pure stats-only
+                          observation.
+                        </p>
+                      )
                     )}
                   </>
                 )}

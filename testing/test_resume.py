@@ -1034,12 +1034,16 @@ def _adaptive(kind):
             train["per_image_adaptive_lr_recaption"] = {"enabled": False}
         if kind.endswith("recaption"):
             train["per_image_adaptive_lr_recaption"] = dict(_RECAPTION)
+        if kind == "stats_apply":
+            train["per_image_adaptive_lr_stats_only"] = True
+            train["per_image_adaptive_lr_recaption"] = {**_RECAPTION, "proposals_only": False}
     return edit
 
 
 @pytest.mark.parametrize("before,after", [
     ("none", "stats"), ("none", "stats_recaption"), ("stats_recaption", "none"),
     ("stats", "both"), ("off_explicit", "stats_recaption"), ("live", "live"),
+    ("stats_apply", "stats_apply"),
 ])
 def test_observational_adaptive_lr_toggle_does_not_block_resume(tmp_path, before, after):
     # stats-only watcher reads detached losses and forces proposals-only recaption (v6)
@@ -1050,6 +1054,9 @@ def test_observational_adaptive_lr_toggle_does_not_block_resume(tmp_path, before
 @pytest.mark.parametrize("before,after", [
     ("none", "live"), ("live", "none"), ("stats", "live"), ("live", "stats"),
     ("live", "both"), ("live", "live_recaption"), ("live_recaption", "live"),
+    # stats-only recaption that applies captions live changes the data
+    ("none", "stats_apply"), ("stats", "stats_apply"), ("stats_recaption", "stats_apply"),
+    ("stats_apply", "stats_recaption"),
 ])
 def test_live_adaptive_lr_or_live_recaption_change_still_blocks_resume(tmp_path, before, after):
     with pytest.raises(ValueError, match="train"):

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from toolkit import recaption as rc
+from toolkit.config_modules import RecaptionConfig
 from toolkit.loss_watch import PerImageAdaptiveLR
 
 
@@ -233,3 +234,33 @@ def test_main_manager_never_reuses_checkpoint_reset_sequences(host, monkeypatch)
     host._setup_recaption(host.data_loader)
     assert host.recaption.reset_seq == 4
     assert host._capture_training_state()["recaption_reset_seq"] == 4
+
+
+@pytest.mark.parametrize("stats_only,apply,caching,forced", [
+    (True, False, False, True),    # stats-only defaults to proposals
+    (True, True, False, False),    # explicit proposals_only: false applies live
+    (True, True, True, True),      # cached embeddings still force proposals
+    (False, False, True, True),
+    (False, False, False, False),
+])
+def test_stats_only_recaption_proposals_are_a_default_not_a_lock(host, monkeypatch, stats_only, apply,
+                                                                 caching, forced):
+    seen = {}
+
+    def manager_factory(*_, **kwargs):
+        seen.update(kwargs)
+        return SimpleNamespace(reset_seq=0)
+
+    monkeypatch.setattr(rc, "RecaptionManager", manager_factory)
+    host.train_config.per_image_adaptive_lr_stats_only = stats_only
+    host.train_config.per_image_adaptive_lr_recaption = SimpleNamespace(
+        enabled=True, apply_under_stats_only=apply)
+    host.is_caching_text_embeddings = caching
+    host._setup_recaption(host.data_loader)
+    assert bool(seen["proposals_only_reason"]) == forced
+
+
+def test_recaption_config_only_explicit_false_opts_into_live_under_stats_only():
+    assert not RecaptionConfig(enabled=True).apply_under_stats_only
+    assert not RecaptionConfig(enabled=True, proposals_only=True).apply_under_stats_only
+    assert RecaptionConfig(enabled=True, proposals_only=False).apply_under_stats_only
