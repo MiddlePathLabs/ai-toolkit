@@ -1264,6 +1264,20 @@ export default function SimpleJob({
                       min={1}
                       max={5}
                     />
+                    <TextAreaInput
+                      label="Recaption Prompt"
+                      className="pt-2"
+                      rows={3}
+                      value={jobConfig.config.process[0].train.per_image_adaptive_lr_recaption?.caption_prompt || ''}
+                      docKey={'train.per_image_adaptive_lr_recaption.caption_prompt'}
+                      onChange={value =>
+                        setJobConfig(
+                          value.trim() === '' ? undefined : value,
+                          'config.process[0].train.per_image_adaptive_lr_recaption.caption_prompt',
+                        )
+                      }
+                      placeholder="Blank uses the default: caption it as if generating it with an image generator, thoroughly and decisively, no preamble."
+                    />
                     <Checkbox
                       label="Proposals Only (don't apply)"
                       className="pt-2"

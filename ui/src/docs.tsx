@@ -295,6 +295,19 @@ const docs: { [key: string]: ConfigDoc } = {
       </>
     ),
   },
+  'train.per_image_adaptive_lr_recaption.caption_prompt': {
+    title: 'Recaption Prompt',
+    description: (
+      <>
+        The base instruction sent to the captioner for a stuck image. Leave it blank for the built-in prompt, which
+        asks for a thorough, decisive caption written as if you were generating the image, with no preamble. This
+        is separate from the prompt on the Captioning page. Text is always added after yours: if the dataset has a
+        trigger word, an instruction to call the subject <code>[trigger]</code>; the current caption (first attempt)
+        or the captions that already failed (later attempts), with a request for a better one; and &quot;Output only
+        the caption.&quot; Those parts drive the retry loop and can&apos;t be turned off.
+      </>
+    ),
+  },
   'train.per_image_adaptive_lr_recaption.proposals_only': {
     title: 'Proposals Only',
     description: (
