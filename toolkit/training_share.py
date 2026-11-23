@@ -327,6 +327,13 @@ class ShareState:
         self._t_lead: Optional[float] = None
         self._t_helper: Optional[float] = None
         self._frac_restore: Optional[float] = None
+        # lead, adaptive: the trainer's cadence oracle -- given a round's first
+        # step index, the step index whose save/sample/final will force that
+        # round closed. The startup snap aligns saves/samples to the INITIAL
+        # round length; once frac adapts, rounds drift and a forced close can
+        # land a few steps into a round. Knowing that in advance lets the lead
+        # shrink the helper's share to match (short_round_frac).
+        self.next_forced_step: Optional[Callable[[int], Optional[int]]] = None
 
     # ------------------------------------------------------------------ setup
 
@@ -626,6 +633,34 @@ class ShareState:
         n = max(1.0, min(n, self.frac * n_items))
         return min(n / n_items, self.frac)
 
+    def short_round_frac(self, round_no: int, first_step: int, render_s: float = 0.0) -> Optional[float]:
+        """Lead, adaptive: the helper's share for a round that a save/sample/final
+        step will close before the lead trains its full share.
+
+        The lead then trains only ``avail`` steps, so sizing the helper for the
+        whole round leaves the lead idle on its delta. Size it so both finish
+        together: n*t_h + R = avail*t_l (``R`` = render time if the helper also
+        renders previews this round). Before speeds are measured, assume the
+        current split is balanced (t_l/t_h = frac/(1-frac)). None when the round
+        is not cut short or the share would not shrink.
+        """
+        if not (self.adaptive and self.role == "lead" and self.next_forced_step and len(self.keys) >= 2):
+            return None
+        forced = self.next_forced_step(int(first_step))
+        if forced is None:
+            return None
+        avail = int(forced) - int(first_step) + 1
+        if avail < 1 or avail >= self.my_target_steps(round_no):
+            return None
+        n_items = len(self.keys)
+        if self._t_lead and self._t_helper:
+            n = (avail * self._t_lead - float(render_s or 0.0)) / self._t_helper
+        else:
+            n = avail * self.frac / (1.0 - self.frac)
+        n = max(1, int(round(n)))
+        shrunk = n / n_items
+        return shrunk if shrunk < self.frac - 1e-4 else None
+
     # --------------------------------------------------------------- helpers
 
     def _current_sd(self) -> Dict:
@@ -799,17 +834,20 @@ class ShareState:
                 self._last_round_seconds = took + waited
                 helper_steps = int(meta.get("steps") or 0)
                 self.combined_done += self.steps_this_round + helper_steps
+                speeds = ""
+                if took > 0 and self.steps_this_round and helper_steps and float(meta.get("seconds") or 0) > 0:
+                    self._t_lead = took / self.steps_this_round
+                    self._t_helper = float(meta["seconds"]) / helper_steps
+                    speeds = (f"; lead {self._t_lead:.2f} s/it, helper {self._t_helper:.2f} s/it "
+                              f"x{helper_steps}")
                 self._log(
                     f"[share] round {self.round_no}: combined ({self.steps_this_round}/{target} steps here, "
-                    f"round {took:.0f}s, waited {waited:.0f}s)"
+                    f"round {took:.0f}s, waited {waited:.0f}s{speeds})"
                 )
                 render_s = float(meta.get("render_s") or 0)
                 if render_s > 0:
                     self._render_s_est = render_s
                     self._log(f"[share] round {self.round_no}: helper rendered previews ({render_s:.0f}s)")
-                if took > 0 and self.steps_this_round and helper_steps and float(meta.get("seconds") or 0) > 0:
-                    self._t_lead = took / self.steps_this_round
-                    self._t_helper = float(meta["seconds"]) / helper_steps
                 if (self.adaptive and self.steps_this_round and helper_steps
                         and float(meta.get("seconds") or 0) > 0):
                     # equal wall-clock per round needs the slower card on the
@@ -828,7 +866,8 @@ class ShareState:
                 self.write_final()
                 self.running = False
                 return
-            if is_sample_step and self.helper_renders and self.adaptive:
+            render_round = bool(is_sample_step and self.helper_renders and self.adaptive)
+            if render_round:
                 # the helper renders this sample pass during the next round:
                 # give it fewer items so the lead does not idle on its delta
                 shrunk = self.render_round_frac()
@@ -840,6 +879,19 @@ class ShareState:
                     )
                     self.frac = shrunk
             nxt = self.round_no + 1
+            short = self.short_round_frac(
+                nxt, step + 1, render_s=(self._render_s_est or 0.0) if render_round else 0.0,
+            )
+            if short is not None:
+                if self._frac_restore is None:
+                    self._frac_restore = self.frac
+                forced = self.next_forced_step(step + 1)
+                self._log(
+                    f"[share] round {nxt}: a save/sample closes it after {forced - step} lead steps "
+                    f"(step {forced}); helper share {self.frac:.3f} -> {short:.3f}"
+                )
+                self.frac = short
+
             self.open_round(nxt, self._current_sd())
             self._begin_round(nxt)
         else:

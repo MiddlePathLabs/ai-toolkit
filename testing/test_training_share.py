@@ -832,3 +832,114 @@ def test_stale_check_tolerates_tmp_debris_but_not_protocol_files(tmp_path):
         f.write("stale foreign delta")
     with pytest.raises(ShareProtocolError):
         lead2.hook_begin()
+
+
+# ------------------------------------------------- short rounds (adaptive drift)
+
+
+def _adaptive_pair(tmp_path, n=10, frac=0.5):
+    lead = ShareState("lead", str(tmp_path / "s"), frac, 42, "l", log=lambda m: None, adaptive=True)
+    helper = ShareState("helper", str(tmp_path / "s"), frac, 42, "l", log=lambda m: None, adaptive=True)
+    for st in (lead, helper):
+        st.set_keys(_keys(n))
+    lead.bind(_net(1), torch.optim.SGD(torch.nn.Linear(4, 4).parameters(), lr=0.1))
+    helper.bind(_net(2), torch.optim.SGD(torch.nn.Linear(4, 4).parameters(), lr=0.1))
+    return lead, helper
+
+
+def test_short_round_shrinks_the_helper_share_then_restores_it(tmp_path):
+    # the startup snap aligned the sample to the initial round length; the
+    # adaptive split drifted, so the sample at step 6 lands 2 steps into
+    # round 2. The helper must get ~2 steps' worth, not a full share, or the
+    # lead idles on its delta.
+    lead, helper = _adaptive_pair(tmp_path)
+    lead.next_forced_step = lambda first: 6 if first <= 6 else 100
+    lead.hook_begin()
+    helper.hook_begin()
+
+    helper._round_t0 = time.time() - 5.0  # 5 steps in 5s: 1 s/it
+    for _ in range(helper.my_target_steps(1)):
+        helper.hook_end_of_step(0, False, False, False)
+    lead_steps = lead.my_target_steps(1)
+    for i in range(lead_steps - 1):
+        lead.hook_end_of_step(i, False, False, False)
+    lead._round_t0 = time.time() - float(lead_steps)  # 1 s/it as well
+    lead.hook_end_of_step(lead_steps - 1, False, False, False)
+    assert lead.round_no == 2
+    first = lead_steps  # round 2's first step index
+    avail = 6 - first + 1
+    assert lead.frac == pytest.approx(avail / 10, abs=1e-6)
+    job2 = json.load(open(os.path.join(str(tmp_path / "s"), "round_000002", "job.json")))
+    assert job2["frac"] == pytest.approx(lead.frac)
+
+    helper.hook_step_top()
+    assert helper.my_target_steps(2) == avail
+    for _ in range(helper.my_target_steps(2)):
+        helper.hook_end_of_step(0, False, False, False)
+    # the lead's forced close at the sample step holds both halves
+    for s in range(first, 6):
+        lead.hook_end_of_step(s, False, False, False)
+    assert lead.round_no == 2
+    lead.hook_end_of_step(6, False, True, False)
+    assert lead.round_no == 3
+    # round 3 is a full round again: the share smooths from the regular split
+    assert 0.35 <= lead.frac <= 0.65
+
+
+def test_short_round_frac_none_when_the_round_is_not_cut_short(tmp_path):
+    lead, _ = _adaptive_pair(tmp_path)
+    lead.next_forced_step = lambda first: first + 50
+    lead.hook_begin()
+    assert lead.short_round_frac(2, 5) is None
+    lead.next_forced_step = None
+    assert lead.short_round_frac(2, 5) is None
+
+
+def test_short_round_frac_sizing():
+    lead = ShareState("lead", "unused", 0.5, 42, "l", log=lambda m: None, adaptive=True)
+    lead.set_keys(_keys(10))
+    lead.next_forced_step = lambda first: first + 1  # 2 lead steps available
+    # no speeds yet: assume the current split is balanced
+    assert lead.short_round_frac(1, 10) == pytest.approx(0.2)
+    lead.frac = 0.6  # helper counted 1.5x faster -> 3 items for 2 lead steps
+    assert lead.short_round_frac(1, 10) == pytest.approx(0.3)
+    # measured speeds plus a render pass: n*t_h + R = avail*t_l
+    lead.frac = 0.5
+    lead.next_forced_step = lambda first: first + 2  # 3 lead steps
+    lead._t_lead, lead._t_helper = 3.0, 3.0
+    assert lead.short_round_frac(1, 10, render_s=3.0) == pytest.approx(0.2)
+    # never below one helper item
+    assert lead.short_round_frac(1, 10, render_s=100.0) == pytest.approx(0.1)
+    # fixed-frac runs keep their split (the helper rejects frac drift there)
+    fixed = ShareState("lead", "unused", 0.5, 42, "l", log=lambda m: None, adaptive=False)
+    fixed.set_keys(_keys(10))
+    fixed.next_forced_step = lambda first: first + 1
+    assert fixed.short_round_frac(1, 10) is None
+
+
+def _forced_host(**over):
+    cfg = dict(steps=2000, save_every=224, sample_every=196, sample_start_step=196,
+               disable_sampling=False, start_step=0)
+    cfg.update(over)
+    return SimpleNamespace(
+        start_step=cfg["start_step"],
+        train_config=SimpleNamespace(steps=cfg["steps"], disable_sampling=cfg["disable_sampling"]),
+        save_config=SimpleNamespace(save_every=cfg["save_every"]),
+        sample_config=SimpleNamespace(sample_every=cfg["sample_every"], sample_start_step=cfg["sample_start_step"]),
+    )
+
+
+def test_trainer_next_forced_step_mirrors_the_loop_gates():
+    from jobs.process.BaseSDTrainProcess import BaseSDTrainProcess
+
+    f = BaseSDTrainProcess._share_next_forced_step
+    host = _forced_host()
+    assert f(host, 191) == 196
+    assert f(host, 196) == 196
+    assert f(host, 197) == 224
+    assert f(host, 225) == 392
+    assert f(host, 1990) == 1999  # the last step closes the final round
+    assert f(_forced_host(sample_start_step=400), 191) == 224
+    assert f(_forced_host(disable_sampling=True), 191) == 224
+    # start_step's spurious step % every == 0 is skipped, as the loop does
+    assert f(_forced_host(start_step=224, sample_every=0), 224) == 448

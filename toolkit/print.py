@@ -37,3 +37,20 @@ def setup_log_to_file(filename):
     log_file = open(filename, 'a')
     sys.stdout = Logger(sys.stdout, log_file)
     sys.stderr = Logger(sys.stderr, log_file)
+
+
+def print_event(msg) -> None:
+    """One timestamped event line ('14:05:12 [share] ...') that never lands on
+    the end of a live progress bar: with a bar on screen it goes through
+    tqdm.write, which clears the bar, prints the line, and redraws the bar."""
+    if not get_accelerator().is_local_main_process:
+        return
+    import time
+    from tqdm import tqdm
+
+    line = f"{time.strftime('%H:%M:%S')} {msg}"
+    if len(getattr(tqdm, '_instances', ()) or ()):
+        tqdm.write(line)
+        sys.stdout.flush()
+    else:
+        print(line, flush=True)

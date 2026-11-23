@@ -24,7 +24,7 @@ from toolkit.image_utils import show_tensors, show_latents
 from toolkit.ip_adapter import IPAdapter
 from toolkit.custom_adapter import CustomAdapter
 from toolkit.memory_management import sync_grad_transfers
-from toolkit.print import print_acc
+from toolkit.print import print_acc, print_event
 from toolkit.optimizer_runtime import (
     uses_adaptive_lr_step_scale,
     materialize_private_gradients,
@@ -828,7 +828,7 @@ class SDTrainer(BaseSDTrainProcess):
         _worker_raw = self.get_conf('companion_worker', None)
         if _worker_raw:
             self._companion_worker = CompanionWorkerConfig(**_worker_raw)
-            start_lead_watchdog(self._companion_worker.lead_pid, log=print_acc)
+            start_lead_watchdog(self._companion_worker.lead_pid, log=print_event)
         if self._companion_cfg is not None and self._companion_cfg.trains:
             _manual_share = self.get_conf('share', None) or {}
             if _manual_share.get('enabled'):
@@ -855,7 +855,7 @@ class SDTrainer(BaseSDTrainProcess):
                 # the preview queue, so it keeps its sample prompt cache)
                 if not self.train_config.disable_sampling:
                     self.train_config.disable_sampling = True
-                    print_acc("[share] helper role: sampling disabled")
+                    print_event("[share] helper role: sampling disabled")
 
         _body_shape_raw = self.get_conf('body_shape', None)
         if _body_shape_raw is not None:
