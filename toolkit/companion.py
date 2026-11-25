@@ -101,6 +101,59 @@ class CompanionWorkerConfig:
         return self.mode in PREVIEW_MODES
 
 
+# Archs whose text encoder is skipped on the companion only through the
+# cached-embedding deferral path, with the VRAM the companion needs when that
+# path is off (transformer + text encoder resident at once). MiniMax-H3: int8
+# transformer ~16 GB + nvfp4 32B Qwen3-VL ~21 GB, plus VAEs and activations.
+TE_RESIDENT_MIN_MIB = {
+    "minimax_h3": 48 * 1024,
+}
+
+
+def gpu_total_mib(gpu: str) -> Optional[int]:
+    """Total memory of a GPU by its PCI-ordered index (the order the companion
+    launches with), or None when nvidia-smi can't answer."""
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "-i", str(gpu), "--query-gpu=memory.total",
+             "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=15,
+        )
+        if out.returncode != 0:
+            return None
+        return int(float(out.stdout.strip().splitlines()[0]))
+    except Exception:
+        return None
+
+
+def check_companion_text_encoder_fit(cfg: CompanionConfig, arch: Optional[str],
+                                     cache_text_embeddings: bool, train_text_encoder: bool,
+                                     total_mib_fn: Callable[[str], Optional[int]] = gpu_total_mib) -> None:
+    """Fail before the model loads when the companion would have to hold the
+    text encoder and its GPU can't.
+
+    The companion copies the lead's train config. With cache_text_embeddings
+    off it loads the full text encoder next to the transformer, which on
+    MiniMax-H3 OOMs a 32 GB card minutes into startup. Unknown GPU memory
+    (nvidia-smi missing) skips the check rather than blocking the run."""
+    if cfg is None or not cfg.enabled or cache_text_embeddings or train_text_encoder:
+        return
+    base_arch = (arch or "").split(":")[0]
+    need = TE_RESIDENT_MIN_MIB.get(base_arch)
+    if need is None:
+        return
+    total = total_mib_fn(cfg.gpu)
+    if total is None or total >= need:
+        return
+    raise ValueError(
+        f"companion GPU {cfg.gpu} has {total / 1024:.0f} GiB, but with "
+        f"train.cache_text_embeddings off the companion must load the {base_arch} text "
+        f"encoder next to the transformer (~{need // 1024} GiB) and will run out of memory. "
+        f"Turn on Cache Text Embeddings (train.cache_text_embeddings: true) so the companion "
+        f"reads cached embeddings instead, or set companion.mode to 'off'."
+    )
+
+
 def companion_root(lead_save_root: str) -> str:
     return os.path.join(lead_save_root, COMPANION_DIRNAME)
 

@@ -387,3 +387,26 @@ def test_admission_previews_allows_ema():
     p.setdefault("train", {}).setdefault("ema_config", {})["use_ema"] = True
     p["train"]["batch_size"] = 4
     assert _companion_errors(raw) == []
+
+
+def test_companion_text_encoder_fit_guard():
+    from toolkit.companion import CompanionConfig, check_companion_text_encoder_fit
+
+    cfg = CompanionConfig(mode="previews", gpu="1")
+    gib32 = lambda gpu: 32607  # RTX 5090
+    gib96 = lambda gpu: 97887
+
+    # cache off on H3 with a 32 GB companion: fail fast with the fix named
+    with pytest.raises(ValueError, match="cache_text_embeddings"):
+        check_companion_text_encoder_fit(cfg, "minimax_h3", False, False, total_mib_fn=gib32)
+    # cached embeddings: the companion defers the text encoder
+    check_companion_text_encoder_fit(cfg, "minimax_h3", True, False, total_mib_fn=gib32)
+    # a card big enough to hold both
+    check_companion_text_encoder_fit(cfg, "minimax_h3", False, False, total_mib_fn=gib96)
+    # unknown memory never blocks a run
+    check_companion_text_encoder_fit(cfg, "minimax_h3", False, False, total_mib_fn=lambda g: None)
+    # archs without a known requirement, and companion off
+    check_companion_text_encoder_fit(cfg, "flux", False, False, total_mib_fn=gib32)
+    check_companion_text_encoder_fit(CompanionConfig(mode="off"), "minimax_h3", False, False,
+                                     total_mib_fn=gib32)
+    check_companion_text_encoder_fit(None, "minimax_h3", False, False, total_mib_fn=gib32)

@@ -825,6 +825,15 @@ class SDTrainer(BaseSDTrainProcess):
                     f"companion.gpu {self._companion_cfg.gpu} is the GPU this job trains on; "
                     f"pick a different Second GPU"
                 )
+            # also before the model loads: a companion that would have to hold
+            # the text encoder on a card too small for it
+            from toolkit.companion import check_companion_text_encoder_fit
+            check_companion_text_encoder_fit(
+                self._companion_cfg,
+                self.model_config.arch,
+                bool(self.train_config.cache_text_embeddings),
+                bool(self.train_config.train_text_encoder),
+            )
         _worker_raw = self.get_conf('companion_worker', None)
         if _worker_raw:
             self._companion_worker = CompanionWorkerConfig(**_worker_raw)
