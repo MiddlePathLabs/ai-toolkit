@@ -520,7 +520,10 @@ class LoRASpecialNetwork(ToolkitNetworkMixin, LoRANetwork):
                         all_layers = self.network_config is not None and getattr(self.network_config, 'all_layers', False)
                         is_leaf_with_weight = (
                             len(list(child_module.children())) == 0
-                            and isinstance(getattr(child_module, 'weight', None), torch.nn.Parameter)
+                            # _parameters, not getattr: OstrisLinear.weight is a property that
+                            # dequantizes the full weight (~0.4s each on cpu for convrot), and
+                            # its result is never a Parameter anyway
+                            and isinstance(child_module._parameters.get('weight'), torch.nn.Parameter)
                         )
                         matches_full_if_contains = len(self.full_if_contains) > 0 and (
                             any([word in clean_name for word in self.full_if_contains])
