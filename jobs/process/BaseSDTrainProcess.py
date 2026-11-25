@@ -2327,6 +2327,7 @@ class BaseSDTrainProcess(BaseTrainProcess):
                     world_size=self.accelerator.num_processes,
                     proposals_only_reason=reason,
                     log_fn=print_acc,
+                    model_arch=getattr(self.model_config, 'arch', None),
                 )
                 # A sidecar save can lag behind the raw checkpoint. Never reuse
                 # reset sequence numbers already included in restored history.

@@ -563,6 +563,15 @@ const CaptionSimpleJob: React.FC<Props> = ({ jobConfig, setJobConfig, gpuIDs, se
           </FormGroup>
         </div>
       </div>
+      <div className="mt-4">
+        <TextInput
+          label="Trigger Word"
+          docKey="config.process[0].caption.trigger_word"
+          value={caption.trigger_word || ''}
+          onChange={value => setJobConfig(value.trim() === '' ? undefined : value, 'config.process[0].caption.trigger_word')}
+          placeholder="Optional: the subject is named by this word in every caption"
+        />
+      </div>
       {additionalSections.includes('caption.caption_prompt') && (
         <div className="mt-4">
           {promptPresetNames.length > 1 && (

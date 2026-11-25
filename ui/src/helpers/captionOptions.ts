@@ -1,4 +1,5 @@
 import { CloudLora, GroupedSelectOption, SelectOption } from "@/types";
+import captionPresets from "@/helpers/captionPresets.json";
 
 type CaptionGroup = 'image' | 'music' | 'video' | 'image/video' | 'image/video/sound' | 'remote api';
 type AdditionalSections = 'caption.api_endpoint' | 'caption.model_name_or_path2' | 'caption.caption_prompt' | 'caption.max_res' | 'caption.max_new_tokens' | 'caption.fixed_caption' | 'caption.caption_format' | 'caption.extract_vocals_before_transcribe' | 'caption.keep_timestamps' | 'caption.thinking' | 'caption.batch_size' | 'caption.layer_offloading' | 'caption.mtp' | 'caption.cuda_graph' | 'caption.vision_bf16' | 'caption.video_fps' | 'caption.system_prompt';
@@ -39,7 +40,7 @@ const extensionsVideo = ['mp4', 'mov', 'webm', 'mkv', 'avi'];
 
 const defaultExtensions = [...extensionsImage];
 
-const defaultImageCaptionPrompt = "Caption this image as if you were going to try to generate it with an image generator. Be thorough and describe everything in the image. Be decisive by stating things as they are. Do not say things like \"It appears that\" Or \"possibly\". Start out with things like \"A person on the beach\" or \"A black dragon\". No preamble. Just get to the point.";
+const defaultImageCaptionPrompt = captionPresets.general_image;
 
 const defaultVideoCaptionPrompt = "Caption this video as if you were going to try to generate it with a video generator. Describe the visual content, how it moves and changes over time, and the camera work. Also describe the audio, including any speech, music, or sound effects, and transcribe spoken dialogue verbatim in quotes. Be decisive by stating things as they are. Do not say things like \"It appears that\" Or \"possibly\". No preamble. Just get to the point.";
 
@@ -66,19 +67,7 @@ Describe only what is actually seen and heard. Be decisive. No preamble and no e
 
 // The T2VA format applied to a still image: one static [Shot 1], no timeline,
 // no audio fields beyond the required N/A placeholders.
-const minimaxImageCaptionPrompt = `Caption this image as a MiniMax training prompt for a single still frame. Output exactly three fields in this order, each starting on its own line with these exact field names:
-
-integrated_multimodal_description: [Shot 1] ...
-
-overall_soundscape: N/A
-
-non_diegetic_music: N/A
-
-Rules for integrated_multimodal_description: Write a single [Shot 1] with no timestamp, no cuts, and no camera motion - the camera holds a static shot on a still frame. State the overall visual style first (Live-action, cinematic, 2D-animated, 3D CG, claymation, watercolor, or vintage film) and the framing (extreme wide shot, wide shot, medium shot, medium close-up, close-up, or extreme close-up, plus the viewpoint). Then describe everything visible decisively and specifically: subject appearance, pose, and position; clothing, colors, and materials; the scene, lighting, and key props; and the spatial relationships between them. There is no motion, no dialogue, and no sound - do not invent any. Put any legible text in the image (signs, labels, packaging) in double quotation marks verbatim without translating it.
-
-overall_soundscape and non_diegetic_music are always exactly N/A for a still image.
-
-Describe only what is actually visible. Be decisive. No preamble and no extra text - output only the three fields.`;
+const minimaxImageCaptionPrompt = captionPresets.minimax_image;
 
 // Captions a song as a YuE2 training caption: one line of comma-separated style
 // tags, then a [Lyrics] line and the verbatim lyrics with bracketed section

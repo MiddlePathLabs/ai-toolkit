@@ -58,6 +58,36 @@ const applyOnlyFiles = (config: CaptionJobConfig, datasetPath: string, onlyFiles
   return config;
 };
 
+const normalizePath = (p: string) =>
+  p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+
+// Trigger word of the most recently updated training job that trains on datasetPath
+// (or a folder inside it). A dataset-level trigger_word wins over the process one.
+export const findDatasetTriggerWord = (jobs: any[], datasetPath: string): string | null => {
+  const target = normalizePath(datasetPath);
+  const sorted = [...jobs].sort(
+    (a, b) => new Date(b.updated_at ?? 0).getTime() - new Date(a.updated_at ?? 0).getTime(),
+  );
+  for (const job of sorted) {
+    let config: any;
+    try {
+      config = JSON.parse(job.job_config);
+    } catch {
+      continue;
+    }
+    for (const process of config?.config?.process ?? []) {
+      for (const dataset of process?.datasets ?? []) {
+        if (typeof dataset?.folder_path !== 'string') continue;
+        const folder = normalizePath(dataset.folder_path);
+        if (folder !== target && !folder.startsWith(`${target}/`)) continue;
+        const trigger = `${dataset.trigger_word ?? process.trigger_word ?? ''}`.trim();
+        if (trigger) return trigger;
+      }
+    }
+  }
+  return null;
+};
+
 export const CaptionDatasetModal: React.FC = () => {
   const [modalInfo, setModalInfo] = captionDatasetModalState.use();
   const [jobConfig, setJobConfig] = useNestedState<CaptionJobConfig>(objectCopy(defaultCaptionJobConfig));
@@ -96,6 +126,24 @@ export const CaptionDatasetModal: React.FC = () => {
       setJobConfig([...modalInfo.onlyFiles], 'config.process[0].caption.only_files');
       setJobConfig(true, 'config.process[0].caption.recaption');
     }
+  }, [modalInfo]);
+
+  // fresh caption job: prefill the trigger word from the latest training job using this dataset
+  useEffect(() => {
+    if (!modalInfo?.datasetPath || modalInfo.jobId || modalInfo.cloneId || modalInfo.onlyFiles) return;
+    const datasetPath = modalInfo.datasetPath;
+    let cancelled = false;
+    apiClient
+      .get('/api/jobs', { params: { job_type: 'train' } })
+      .then(res => {
+        if (cancelled) return;
+        const trigger = findDatasetTriggerWord(res.data?.jobs ?? [], datasetPath);
+        if (trigger) setJobConfig(trigger, 'config.process[0].caption.trigger_word');
+      })
+      .catch(error => console.error('Error looking up trigger word:', error));
+    return () => {
+      cancelled = true;
+    };
   }, [modalInfo]);
 
   // single-file re-caption: start from the settings of this dataset's last caption job

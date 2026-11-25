@@ -299,9 +299,10 @@ const docs: { [key: string]: ConfigDoc } = {
     title: 'Recaption Prompt',
     description: (
       <>
-        The base instruction sent to the captioner for a stuck image. Leave it blank for the built-in prompt, which
-        asks for a thorough, decisive caption written as if you were generating the image, with no preamble. This
-        is separate from the prompt on the Captioning page. Text is always added after yours: if the dataset has a
+        The base instruction sent to the captioner for a stuck image. Leave it blank to use the image preset the Auto
+        Caption dialog offers for the model you are training: the MiniMax Image preset for MiniMax-H3 models, the
+        General (image) prompt for everything else. Anything you type here replaces that preset. Text is always added
+        after it: if the dataset has a
         trigger word, an instruction to call the subject <code>[trigger]</code>; the current caption (first attempt)
         or the captions that already failed (later attempts), with a request for a better one; and &quot;Output only
         the caption.&quot; Those parts drive the retry loop and can&apos;t be turned off.
@@ -1475,6 +1476,19 @@ const docs: { [key: string]: ConfigDoc } = {
     summary: 'The model id sent in each request.',
     description:
       'Must match a model the server serves. Use "List models from endpoint" to fetch them. Servers that only host one model (llama-server) usually accept any name.',
+  },
+  'config.process[0].caption.trigger_word': {
+    title: 'Trigger Word',
+    description: (
+      <>
+        When set, the captioner is told to call the main subject by this word instead of describing or naming who it
+        is, and a plain one-line caption that still lacks it gets it added at the front. JSON and multi-line captions
+        are left as written. When you open Auto Caption, this is filled in from the most recent training job that
+        uses this dataset (the dataset&apos;s own trigger word, otherwise the job&apos;s). Training adds the trigger
+        word to any caption that lacks it anyway, so the gain here is the subject being named inside the sentence.
+        Type <code>[trigger]</code> instead of the word to keep captions correct if you rename the trigger later.
+      </>
+    ),
   },
   'config.process[0].caption.caption_prompt': {
     title: 'Caption Prompt',

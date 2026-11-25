@@ -594,6 +594,8 @@ export interface CaptionProcessConfig {
     recaption: boolean;
     // caption only these files under path_to_caption (always recaptioned)
     only_files?: string[];
+    // name the main subject by this word in captions (prefilled from a training job using this dataset)
+    trigger_word?: string;
     compile?: boolean;
     caption_prompt?: string;
     max_res?: number;

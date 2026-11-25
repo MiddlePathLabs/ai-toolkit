@@ -53,6 +53,35 @@ DEFAULT_CAPTION_PROMPT = (
     "the point."
 )
 
+# Image caption presets shared with the UI's Auto Caption dialog. With no caption_prompt
+# set, recaption uses the preset that dialog offers for the model being trained.
+_CAPTION_PRESETS_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ui", "src", "helpers", "captionPresets.json"
+)
+# arch prefix -> preset key; first match wins, anything else gets general_image
+_ARCH_PRESETS = (
+    ("minimax_h3", "minimax_image"),
+    ("p_h3_image", "minimax_image"),
+)
+
+
+def default_prompt_for_arch(arch: Optional[str]) -> str:
+    """The Auto Caption preset for this model arch, or the general image prompt."""
+    key = "general_image"
+    arch = (arch or "").lower()
+    for prefix, preset in _ARCH_PRESETS:
+        if arch.startswith(prefix):
+            key = preset
+            break
+    try:
+        with open(_CAPTION_PRESETS_PATH, "r", encoding="utf-8") as f:
+            prompt = json.load(f).get(key)
+        if isinstance(prompt, str) and prompt.strip():
+            return prompt
+    except (OSError, ValueError):
+        pass
+    return DEFAULT_CAPTION_PROMPT
+
 
 # ---------------------------------------------------------------------------------------
 # prompt + caption text
@@ -95,10 +124,15 @@ def clean_new_caption(text: str, trigger: Optional[str]) -> str:
     m = _WRAPPING_QUOTES.match(caption)
     if m:
         caption = m.group(1).strip()
-    caption = " ".join(caption.split())
+    # tidy spacing within each line but keep the line layout: structured presets
+    # (e.g. MiniMax's three fields) put each field on its own line
+    lines = [" ".join(line.split()) for line in caption.splitlines()]
+    caption = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
     if not caption:
         raise ValueError("captioner returned an empty caption")
-    if trigger:
+    if trigger and "\n" not in caption:
+        # a multi-line caption has a structure a prefix would break; the dataloader
+        # still adds the trigger to it at train time
         has_token = "[trigger]" in caption or "[name]" in caption
         if not has_token and trigger.casefold() not in caption.casefold():
             caption = f"[trigger], {caption}"
@@ -470,8 +504,11 @@ class RecaptionManager:
 
     def __init__(self, cfg, *, save_root: str, total_steps: int, world_size: int = 1,
                  proposals_only_reason: Optional[str] = None, log_fn: Callable[[str], None] = print,
-                 backend_factory: Optional[Callable[[], Optional[object]]] = None):
+                 backend_factory: Optional[Callable[[], Optional[object]]] = None,
+                 model_arch: Optional[str] = None):
         self.cfg = cfg
+        # your caption_prompt wins; otherwise the Auto Caption preset for this model
+        self.base_prompt: str = cfg.caption_prompt or default_prompt_for_arch(model_arch)
         self.save_root = save_root
         self.total_steps = max(1, int(total_steps))
         self.world_size = world_size
@@ -602,7 +639,7 @@ class RecaptionManager:
 
         failed = [h["caption"] for h in entry["history"] if h.get("caption")]
         trigger = getattr(file_item.dataset_config, "trigger_word", None)
-        prompt = build_prompt(self.cfg.caption_prompt, trigger, failed)
+        prompt = build_prompt(self.base_prompt, trigger, failed)
         entry["status"] = "pending"
         self._requests.put({"key": key, "path": file_item.path, "prompt": prompt, "trigger": trigger,
                             "attempt": entry["attempts"] + 1})

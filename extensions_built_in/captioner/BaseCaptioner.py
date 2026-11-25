@@ -24,6 +24,39 @@ AITK_Status = Literal["running", "stopped", "error", "completed"]
 _CAPTION_TOKEN_RE = re.compile(r"<caption\.([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)>")
 
 
+def trigger_word_instruction(trigger: str) -> str:
+    return (
+        f"Refer to the main subject only as {trigger} (write it exactly as given) "
+        "instead of naming or identifying who or what it is."
+    )
+
+
+def ensure_trigger_in_caption(caption: str, trigger: Optional[str], caption_extension: str = "txt") -> str:
+    """Prepend the trigger to a plain-text caption that doesn't already contain it.
+    Case-sensitive, matching the dataloader's own presence check, so training won't
+    add a second copy. Structured (JSON) captions are left untouched."""
+    if not trigger or caption is None:
+        return caption
+    if str(caption_extension).lower().lstrip(".") == "json":
+        return caption
+    stripped = caption.strip()
+    if stripped.startswith(("{", "[")) and not stripped.startswith("[trigger]"):
+        try:
+            import json
+
+            json.loads(stripped)
+            return caption
+        except ValueError:
+            pass
+    if trigger in caption or (trigger == "[trigger]" and "[name]" in caption):
+        return caption
+    if "\n" in stripped:
+        # multi-line captions (lyrics, MiniMax's field layout) have a structure a
+        # prefix would break; the dataloader still adds the trigger at train time
+        return caption
+    return f"{trigger}, {caption.lstrip()}"
+
+
 class CaptionConfig:
     def __init__(self, **kwargs):
         self.model_name_or_path = kwargs.get("model_name_or_path", None)
@@ -64,6 +97,13 @@ class CaptionConfig:
         self.layer_offloading_percent = kwargs.get("layer_offloading_percent", 1.0)
         # [{path, strength, name}] applied as sidechains, never merged
         self.loras = kwargs.get("loras", None) or []
+        # the subject's trigger word (the UI prefills it from a training job that
+        # uses this dataset). The captioner is asked to name the subject by it, and
+        # it is prepended to any plain-text caption that still lacks it.
+        trigger_word = kwargs.get("trigger_word", None)
+        self.trigger_word: Optional[str] = (
+            str(trigger_word).strip() if trigger_word is not None and str(trigger_word).strip() else None
+        )
 
 
 class BaseCaptioner(BaseExtensionProcess):
@@ -163,7 +203,15 @@ class BaseCaptioner(BaseExtensionProcess):
     def resolve_prompt(self, prompt: Optional[str], file_path: str) -> Optional[str]:
         """Expand special tokens in a caption prompt for one media file. <caption.ext>
         becomes the text of <stem>.ext next to the file (json included, inserted as-is),
-        or blank when that file does not exist."""
+        or blank when that file does not exist. With a trigger word set, an instruction
+        to name the main subject by it is appended."""
+        prompt = self._expand_caption_tokens(prompt, file_path)
+        trigger = self.caption_config.trigger_word
+        if trigger:
+            prompt = f"{(prompt or '').rstrip()}\n\n{trigger_word_instruction(trigger)}".lstrip()
+        return prompt
+
+    def _expand_caption_tokens(self, prompt: Optional[str], file_path: str) -> Optional[str]:
         if not prompt or "<caption." not in prompt:
             return prompt
         media_dir = os.path.dirname(os.path.abspath(file_path))
@@ -183,6 +231,9 @@ class BaseCaptioner(BaseExtensionProcess):
         return _CAPTION_TOKEN_RE.sub(sub, prompt)
 
     def save_caption_for_file(self, file_path: str, caption: str):
+        caption = ensure_trigger_in_caption(
+            caption, self.caption_config.trigger_word, self.caption_config.caption_extension
+        )
         filename_no_ext = os.path.splitext(file_path)[0]
         caption_file_path = f"{filename_no_ext}.{self.caption_config.caption_extension}"
         # delete it if it already exists

@@ -1277,7 +1277,7 @@ export default function SimpleJob({
                           'config.process[0].train.per_image_adaptive_lr_recaption.caption_prompt',
                         )
                       }
-                      placeholder="Blank uses the default: caption it as if generating it with an image generator, thoroughly and decisively, no preamble."
+                      placeholder="Blank uses the Auto Caption preset for this model (MiniMax Image for MiniMax-H3, otherwise the general image prompt)."
                     />
                     <Checkbox
                       label="Proposals Only (don't apply)"
