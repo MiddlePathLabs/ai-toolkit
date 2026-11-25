@@ -46,6 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--db', default=os.path.join(REPO_ROOT, 'aitk_db.db'), help='toolkit SQLite DB path')
     parser.add_argument('--sources', default='training', help='comma-separated: training,external')
     parser.add_argument('--args-file', default=None, help='JSON file: {"samples": [paths]} for run')
+    parser.add_argument('--video-frames', type=int, default=5, help='evenly spaced frames scored per video sample')
     return parser
 
 
@@ -60,6 +61,7 @@ def main() -> int:
         device_mode=args.device_mode,
         db_path=args.db,
         emit=emit,
+        video_frames=args.video_frames,
     )
     try:
         if args.command == 'refs':

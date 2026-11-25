@@ -28,7 +28,8 @@ from .cache import EmbeddingCache
 from .detector import DetectedFace, FaceDetector
 from .device import ensure_cuda_dlls, resolve_device
 from .models import find_arcface, find_sface, sha256_file
-from .scoring import loo_band, parse_sample_filename, round3, score_face
+from . import video as video_mod
+from .scoring import loo_band, median_scores, parse_sample_filename, round3, score_face, spread_scores
 from .sface import SFaceEmbedder
 
 # v2: sample faces gained per-face ``kps`` (5-point landmarks) so the
@@ -37,7 +38,10 @@ from .sface import SFaceEmbedder
 # v3: sample faces gained ``closest_ref`` (per model per source: which
 # reference face is the single nearest, and its cosine) for the Phase 2e
 # inspection view; older documents lack it and the UI hides the crop.
-RESULTS_VERSION = 3
+# v4: video samples (``media: 'video'``) carry a ``video`` block (per-frame
+# scores, counts, representative frame, frame0, frame_spread) and a
+# ``still_path`` JPEG of the representative frame; image records unchanged.
+RESULTS_VERSION = 4
 
 
 def _now() -> str:
@@ -92,8 +96,10 @@ class IdentityEvalRunner:
         db_path: Optional[str] = None,
         insightface_root: Optional[str] = None,
         emit: Optional[Callable[[dict], None]] = None,
+        video_frames: int = video_mod.DEFAULT_FRAME_COUNT,
     ):
         self.job_name = job_name
+        self.video_frames = max(1, int(video_frames))
         self.output_root = output_root
         self.models_dir = models_dir or os.path.join(os.getcwd(), 'models', 'face')
         self.device_mode = device_mode
@@ -253,6 +259,10 @@ class IdentityEvalRunner:
         image_sha, image = self._read_image(path)
         if image is None:
             return {'sha': image_sha, 'status': 'error', 'error': 'unreadable image file', 'entry': None}
+        return self._process_array(image_sha, image)
+
+    def _process_array(self, image_sha: str, image) -> dict:
+        """Detection + embeddings for one decoded BGR image (or video frame)."""
         entry = self.cache.load(image_sha, self.detector.det_sig)
         fresh = entry is None
         if fresh:
@@ -574,6 +584,8 @@ class IdentityEvalRunner:
             'faces': [],
             'warnings': [],
         }
+        if video_mod.is_video(path):
+            return self._score_video(path, record, refsets, sources)
         processed = self._process_image(path)
         record['file_sha'] = processed['sha']
         entry = processed['entry']
@@ -587,6 +599,110 @@ class IdentityEvalRunner:
             record['warnings'].append('no face detected')
             return record
 
+        record['faces'] = self._face_records(faces, refsets, sources)
+        record['status'] = 'evaluated' if len(faces) == 1 else 'ambiguous'
+        if len(faces) > 1:
+            record['warnings'].append('multiple faces; scores shown per face (Phase 2 adds a subject face picker)')
+        if record['status'] == 'evaluated':
+            record['primary'] = record['faces'][0]['scores']
+        return record
+
+    def _score_video(self, path: str, record: dict, refsets: Dict[str, Optional[dict]], sources: List[str]) -> dict:
+        """Score a video sample on a fixed set of evenly spaced frames.
+
+        Still one record per video (pairing in checkpoint_compare keys on
+        prompt/seed/step). ``primary`` is the per-model, per-source median
+        over the single-face frames; ``faces`` (and their bboxes, landmarks,
+        closest refs) come from one representative frame, the frame nearest
+        the clip middle with the majority face-count class, whose JPEG still
+        is saved for the UI's face crops. Multi-face picks therefore address
+        the representative frame's faces.
+        """
+        record['media'] = 'video'
+        record['file_sha'] = sha256_file(path)
+        total, frames = video_mod.read_frames(path, self.video_frames)
+        if not frames:
+            record['error'] = 'unreadable video file'
+            record['warnings'].append(record['error'])
+            return record
+
+        per_frame = []
+        for frame_index, image in frames:
+            processed = self._process_array(video_mod.frame_sha(record['file_sha'], frame_index), image)
+            faces = processed['entry'].get('faces', []) if processed['entry'] else []
+            per_frame.append({'frame_index': frame_index, 'image': image, 'faces': faces})
+
+        counts = {
+            'single': sum(1 for f in per_frame if len(f['faces']) == 1),
+            'multi': sum(1 for f in per_frame if len(f['faces']) > 1),
+            'none': sum(1 for f in per_frame if not f['faces']),
+        }
+        frame_docs = []
+        for frame in per_frame:
+            doc = {'frame_index': frame['frame_index'], 'face_count': len(frame['faces']), 'scores': None}
+            if len(frame['faces']) == 1:
+                doc['scores'] = self._face_records(frame['faces'], refsets, sources, closest=False)[0]['scores']
+            frame_docs.append(doc)
+        middle = (total - 1) / 2.0
+
+        def nearest_middle(candidates):
+            return min(candidates, key=lambda f: (abs(f['frame_index'] - middle), f['frame_index']))
+
+        video_doc = {
+            'total_frames': total,
+            'frames_sampled': len(per_frame),
+            'counts': counts,
+            'frames': frame_docs,
+            'representative_frame': None,
+            'frame0': next((d['scores'] for d in frame_docs if d['frame_index'] == 0), None),
+            'frame_spread': None,
+        }
+        record['video'] = video_doc
+
+        # status needs a strict majority of *sampled* frames: frames where a
+        # face happens to be detectable are themselves a selection, so one
+        # single-face frame among four empty ones is not "evaluated"
+        n = len(per_frame)
+        if counts['single'] == 0 and counts['multi'] == 0:
+            record['warnings'].append('no face detected in any sampled frame')
+            return record
+        if counts['none'] * 2 > n:
+            record['warnings'].append(f"no face in {counts['none']}/{n} sampled frames (most of the clip)")
+            return record
+
+        if counts['single'] * 2 > n:
+            chosen = nearest_middle([f for f in per_frame if len(f['faces']) == 1])
+            record['status'] = 'evaluated'
+        else:
+            multi = [f for f in per_frame if len(f['faces']) > 1]
+            chosen = nearest_middle(multi or [f for f in per_frame if f['faces']])
+            record['status'] = 'ambiguous'
+            reason = (
+                f"multiple faces in {counts['multi']}/{n} sampled frames"
+                if counts['multi'] * 2 > n
+                else f"face count varies across frames (single {counts['single']}, multi {counts['multi']}, none {counts['none']})"
+            )
+            record['warnings'].append(f"{reason}; faces shown from frame {chosen['frame_index']}")
+        if counts['none']:
+            record['warnings'].append(f"no face in {counts['none']}/{len(per_frame)} sampled frames")
+
+        video_doc['representative_frame'] = chosen['frame_index']
+        record['face_count'] = len(chosen['faces'])
+        record['faces'] = self._face_records(chosen['faces'], refsets, sources)
+        stem = os.path.splitext(record['filename'])[0]
+        record['still_path'] = video_mod.save_still(
+            chosen['image'], os.path.join(self.identity_dir, 'frames'), f"{stem}.f{chosen['frame_index']}.jpg"
+        )
+
+        single_scores = [d['scores'] for d in frame_docs if d['scores']]
+        if record['status'] == 'evaluated':
+            record['primary'] = median_scores(single_scores)
+        video_doc['frame_spread'] = spread_scores(single_scores) if len(single_scores) >= 2 else None
+        return record
+
+    def _face_records(self, faces: List[dict], refsets: Dict[str, Optional[dict]], sources: List[str], closest: bool = True) -> List[dict]:
+        """Per-face score records (scores per model per source, closest ref)."""
+        out = []
         for face_entry in faces:
             vectors = self._face_vectors(face_entry)
             scored_sources = sources + (['combined'] if refsets.get('combined') else [])
@@ -600,7 +716,7 @@ class IdentityEvalRunner:
             # Phase 2e: name the single nearest reference per model/source
             # (inspection view crops it next to the flagged face)
             closest_ref = {}
-            for name, vec in vectors.items():
+            for name, vec in (vectors.items() if closest else ()):
                 for source in scored_sources:
                     refset = refsets.get(source)
                     if vec is None or not refset or name not in refset['matrices']:
@@ -614,7 +730,7 @@ class IdentityEvalRunner:
                         'face_index': member.get('face_index'),
                         'sim': round3(float(sims[best])),
                     }
-            record['faces'].append(
+            out.append(
                 {
                     'index': face_entry['index'],
                     'bbox': face_entry['bbox'],
@@ -626,12 +742,7 @@ class IdentityEvalRunner:
                     'closest_ref': closest_ref,
                 }
             )
-        record['status'] = 'evaluated' if len(faces) == 1 else 'ambiguous'
-        if len(faces) > 1:
-            record['warnings'].append('multiple faces; scores shown per face (Phase 2 adds a subject face picker)')
-        if record['status'] == 'evaluated':
-            record['primary'] = record['faces'][0]['scores']
-        return record
+        return out
 
     # ------------------------------------------------------------------ misc
 

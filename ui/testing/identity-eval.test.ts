@@ -16,6 +16,7 @@ import {
   rankDisagreements,
   resolveSamplePicks,
   samplePickFor,
+  sampleCropSource,
   sampleScore,
   sanitizeSamplePicks,
   selectionForImage,
@@ -474,4 +475,30 @@ test('absenceVerdict judges faces against the LOO band per model', () => {
   assert.equal(absenceVerdict(leaked, 'sface', 'training', loo), 'clean');
   assert.equal(absenceVerdict(unscored, 'arcface', 'training', loo), null); // no verdict, not pass
   assert.equal(absenceVerdict(clean, 'arcface', 'training', null), null); // no band -> no verdict
+});
+
+test('video samples: crops use the still, tooltip explains the median and spread', () => {
+  const image = sample({ filename: 'a.jpg' });
+  assert.equal(sampleCropSource(image), image.path);
+  const vid = sample({
+    filename: '1__000000500_01_seed-7_steps-6.mp4',
+    media: 'video',
+    still_path: '/out/identity_eval/frames/x.f36.jpg',
+    video: {
+      total_frames: 73,
+      frames_sampled: 5,
+      counts: { single: 4, multi: 0, none: 1 },
+      frames: [],
+      representative_frame: 36,
+      frame0: null,
+      frame_spread: { arcface: { training: 0.12 }, sface: { training: null } },
+    },
+  });
+  assert.equal(sampleCropSource(vid), '/out/identity_eval/frames/x.f36.jpg');
+  const tip = overlayInfo(vid, 'training')!.tooltip;
+  assert.match(tip, /median over 4 of 5 sampled frames \(of 73\)/);
+  assert.match(tip, /frame 36/);
+  assert.match(tip, /A ±0\.120/);
+  assert.doesNotMatch(tip, /S ±/); // a model with no spread is omitted, never shown as 0
+  assert.doesNotMatch(overlayInfo(image, 'training')!.tooltip, /Video:/);
 });

@@ -30,6 +30,20 @@ export interface IdentityFace {
   closest_ref?: Record<string, Partial<Record<IdentitySource | 'combined', { key: string | null; face_index: number | null; sim: number }>>>;
 }
 
+export interface IdentityVideoInfo {
+  total_frames: number;
+  frames_sampled: number;
+  counts: { single: number; multi: number; none: number };
+  frames: { frame_index: number; face_count: number; scores: IdentityFaceScores | null }[];
+  representative_frame: number | null;
+  frame0: IdentityFaceScores | null;
+  // per model per source: max - min of the per-frame mean score
+  frame_spread: Record<string, Partial<Record<IdentitySource | 'combined', number | null>>> | null;
+}
+
+// Image to crop faces from: a video sample's representative-frame still
+export const sampleCropSource = (sample: IdentitySampleResult): string => sample.still_path || sample.path;
+
 export interface IdentitySampleResult {
   path: string;
   filename: string;
@@ -43,6 +57,12 @@ export interface IdentitySampleResult {
   primary: IdentityFaceScores | null;
   faces: IdentityFace[];
   warnings: string[];
+  // video samples (results v4+): faces/bboxes are from the representative
+  // frame, whose JPEG still is at still_path; primary is the median over the
+  // single-face sampled frames
+  media?: 'video';
+  still_path?: string | null;
+  video?: IdentityVideoInfo;
   // Phase 2e pick-resolution markers (client-side copies only; the worker
   // never writes them)
   picked_subject?: boolean;
@@ -134,6 +154,23 @@ export interface IdentityOverlayInfo {
   sfaceMean: number | null;
 }
 
+// Video samples: how the score was formed and how much it moves in-clip
+export function videoTooltip(sample: IdentitySampleResult, source: IdentitySource | 'combined'): string {
+  const video = sample.video;
+  if (sample.media !== 'video' || !video) return '';
+  const bits = [
+    `Video: median over ${video.counts.single} of ${video.frames_sampled} sampled frames (of ${video.total_frames}) with one face; faces shown from frame ${video.representative_frame ?? '—'}.`,
+  ];
+  const spread = (['arcface', 'sface'] as const)
+    .map(model => {
+      const value = video.frame_spread?.[model]?.[source];
+      return value == null ? null : `${model === 'arcface' ? 'A' : 'S'} ±${value.toFixed(3)}`;
+    })
+    .filter(Boolean);
+  if (spread.length) bits.push(`In-clip spread (max−min): ${spread.join(' · ')}.`);
+  return bits.join(' ');
+}
+
 export function overlayInfo(
   sample: IdentitySampleResult | undefined,
   source: IdentitySource | 'combined',
@@ -148,6 +185,7 @@ export function overlayInfo(
   const tooltipBits = [
     'A = ArcFace, S = SFace — face-recognition similarity to the reference faces; 1.0 = identical. The two models use different scales and are never compared to each other.',
     sample.warnings?.length ? sample.warnings.join(' ') : '',
+    videoTooltip(sample, source),
   ].filter(Boolean);
   return {
     status: sample.status,

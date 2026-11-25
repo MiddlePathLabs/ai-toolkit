@@ -16,6 +16,7 @@ import {
   classifyFaceLevel,
   groupSummariesByStep,
   normalizeRefPath,
+  sampleCropSource,
   samplePickFor,
   selectionForImage,
   twinMarked,
@@ -367,7 +368,7 @@ function MultiPersonSamples({
                 className="flex w-full items-center gap-2 px-1.5 py-1 text-left text-xs hover:bg-gray-100 dark:hover:bg-gray-800"
                 onClick={() => setOpenFile(open ? null : sample.filename)}
               >
-                {sample.faces[0] && <FaceCropThumb src={sample.path} bbox={sample.faces[0].bbox} size={32} />}
+                {sample.faces[0] && <FaceCropThumb src={sampleCropSource(sample)} bbox={sample.faces[0].bbox} size={32} />}
                 <span className="min-w-0 flex-1 truncate text-gray-700 dark:text-gray-200" title={sample.filename}>
                   step {sample.step?.toLocaleString() ?? '?'} · prompt {sample.prompt_idx ?? '?'}
                   {sample.is_raw ? ' · raw' : ''}
@@ -423,7 +424,7 @@ function MultiPersonSamples({
                           )}
                           title={`${isSubject ? 'subject face — click to un-pick' : 'click to make this the subject face'}\n${scoreBits}`}
                         >
-                          <FaceCropThumb src={sample.path} bbox={face.bbox} size={64} />
+                          <FaceCropThumb src={sampleCropSource(sample)} bbox={face.bbox} size={64} />
                         </button>
                         <div className="min-w-0 flex-1 space-y-0.5">
                           <div className="flex items-center justify-between gap-2">
@@ -597,7 +598,7 @@ function TriggerAdherence({
 
   const row = (sample: IdentitySampleResult, isMarked: boolean) => (
     <div key={sample.filename} className="flex items-center gap-2 rounded border border-gray-200 p-1.5 dark:border-gray-700">
-      {sample.faces[0] && <FaceCropThumb src={sample.path} bbox={sample.faces[0].bbox} size={32} />}
+      {sample.faces[0] && <FaceCropThumb src={sampleCropSource(sample)} bbox={sample.faces[0].bbox} size={32} />}
       <button
         type="button"
         className="min-w-0 flex-1 truncate text-left text-xs text-gray-700 hover:underline dark:text-gray-200"

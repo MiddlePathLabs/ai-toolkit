@@ -446,6 +446,11 @@ def _signal_pose_weakness(
         for sample in group.values():
             if sample.get('status') != STATUS_EVALUATED:
                 continue
+            if sample.get('media') == 'video':
+                # landmarks are from one representative frame but the score is
+                # a clip median (a head turn spans several poses): skip
+                availability['video'] = availability.get('video', 0) + 1
+                continue
             kps = _sample_kps(sample)
             ratio = pose_asymmetry(kps)
             if ratio is None:
@@ -723,6 +728,11 @@ def detect_drift(results: dict, report: dict) -> dict:
         notes.append(
             f'Pose-dependent scoring signal covered {with_kps} of {with_kps + missing_kps} evaluated samples; '
             f'the rest predate landmark persistence.'
+        )
+    if availability.get('video'):
+        notes.append(
+            f"Pose-dependent scoring signal skips video samples ({availability['video']}): their score is a "
+            'median over several frames, so one frame\'s landmarks do not describe the pose behind it.'
         )
     if availability.get('unusable_kps'):
         notes.append(f"{availability['unusable_kps']} sample face(s) had unreadable landmarks and were skipped by the pose signal.")

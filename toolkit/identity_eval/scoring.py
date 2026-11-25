@@ -84,6 +84,49 @@ def round3(value: Optional[float]) -> Optional[float]:
     return round(float(value), 3)
 
 
+def _collect(score_docs: list, stat: str) -> dict:
+    """{model: {source: [values]}} for one stat ('mean' / 'max') across
+    per-frame score docs, skipping None."""
+    out: dict = {}
+    for doc in score_docs:
+        for model, by_source in (doc or {}).items():
+            for source, entry in (by_source or {}).items():
+                value = (entry or {}).get(stat)
+                bucket = out.setdefault(model, {}).setdefault(source, [])
+                if value is not None:
+                    bucket.append(float(value))
+    return out
+
+
+def median_scores(score_docs: list) -> Optional[dict]:
+    """Per-model, per-source median of mean and max over video frames.
+
+    Same shape as a face's ``scores``; models stay separate (never merged).
+    """
+    if not score_docs:
+        return None
+    means, maxes = _collect(score_docs, 'mean'), _collect(score_docs, 'max')
+    return {
+        model: {
+            source: {
+                'mean': round3(float(np.median(values))) if values else None,
+                'max': round3(float(np.median(maxes[model][source]))) if maxes[model][source] else None,
+            }
+            for source, values in by_source.items()
+        }
+        for model, by_source in means.items()
+    }
+
+
+def spread_scores(score_docs: list) -> dict:
+    """Per-model, per-source within-clip spread of the mean score (max - min):
+    how much the identity moves across the sampled frames."""
+    return {
+        model: {source: (round3(max(values) - min(values)) if len(values) >= 2 else None) for source, values in by_source.items()}
+        for model, by_source in _collect(score_docs, 'mean').items()
+    }
+
+
 def score_face(refs: Optional[np.ndarray], embedding: np.ndarray) -> dict:
     """Primary + max scores against one reference set; None when no refs."""
     if refs is None or len(refs) == 0:

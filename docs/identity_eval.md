@@ -83,6 +83,41 @@ clear error naming the expected paths.
   face picker is Phase 2). Excluded from summary medians.
 - No face / unreadable → `failed` with the reason; never scored as 0.
 
+## Video samples
+
+Video samples (`.mp4 .mov .mkv .webm .avi .m4v`, e.g. minimax_h3) are scored
+on a **fixed set of evenly spaced frames**: first, 25%, 50%, 75% and last by
+default (`--video-frames K` on the worker). Frames are decoded sequentially
+with `cv2.VideoCapture` (BGR, same input path as images; no container seeking,
+which lands on keyframes). The frame set is never chosen by score or detection
+confidence, because a best-of-K pick would bias likeness upward.
+
+- **One record per video.** It keeps step/prompt/seed from the filename, so
+  checkpoint pairing, the retention graph and the drift signals work
+  unchanged, except the pose signal: it skips video samples (with a note),
+  because the score is a clip median and one frame's landmarks don't describe it.
+- **primary** = per model, per source median of `mean` (and of `max`) over the
+  frames with exactly one face. ArcFace and SFace stay separate.
+- **Status** needs a strict majority of the *sampled* frames, since which
+  frames have a detectable face is itself a selection: `evaluated` when most
+  frames have one face; `failed` when most (or all) have none or the file can't
+  be decoded; otherwise `ambiguous` (multi-face majority, or no majority class).
+- **Representative frame:** the frame nearest the clip middle in the majority
+  class. Its faces (bbox, landmarks, closest ref) fill `faces`, and a JPEG still
+  of it is saved to `identity_eval/frames/` (`still_path`) for the UI face crops.
+  Subject picks, twin marks and absent marks on a multi-face video refer to
+  that frame's faces. A pick does not follow a face across frames, so a picked
+  video's score comes from that single frame, not a median.
+- **`video` block** (results v4): `total_frames`, `frames_sampled`, `counts`
+  (single/multi/none), per-frame `scores`, `frame0` (first-frame score) and
+  `frame_spread` (max − min of the per-frame mean, per model and source: how
+  much likeness moves within the clip). The card tooltip shows both.
+- Frames are cached like images under `video sha + #f<index>`.
+- References are still images only. Video files in a dataset folder aren't
+  used as references; add stills as external refs when a dataset is video-only.
+- Scores from compressed video frames are **not comparable** to image-model
+  sample scores, even against the same references.
+
 ## Execution and GPU policy
 
 The worker (`ui_scripts/identity_eval.py`, thin CLI over
@@ -129,6 +164,7 @@ external_refs/     user-added reference images (sha256-named)
 emb_cache/         per-image cache: key = image sha + detector sig
                    (weights hash + det size + order version); each face keeps
                    per-model embeddings under that model's own file hash
+frames/            JPEG stills of video samples' representative frames
 results.json       per-sample scores (partial-valid, written incrementally)
 progress.json      live progress for the status route
 run_state.json     pid + start time of the active worker (route-managed)
@@ -370,7 +406,8 @@ block) are test-pinned to stay in lockstep.
   parsing), `cache.py`, `refs.py` (discovery + selection incl. Phase 2e
   `sample_picks`), `device.py` (policy), `models.py` (discovery/status),
   `runner.py` (orchestration; refset membership + per-face `closest_ref`
-  since results v3), `checkpoint_compare.py` (Phase 2b report builder +
+  since results v3; video samples since v4), `video.py` (frame targets,
+  sequential decode, stills), `checkpoint_compare.py` (Phase 2b report builder +
   convergence heuristic + pick resolution), `drift.py` (Phase 2d signals +
   pose estimate + generic bootstrap), `leakage.py` (Phase 2e levels, rates,
   flagged faces).
@@ -392,7 +429,10 @@ block) are test-pinned to stay in lockstep.
   `testing/integration/test_identity_checkpoint_compare.py` (pairing,
   bootstrap CIs, categories, convergence, CLI — always runs) and
   `testing/integration/test_identity_drift.py` (pose fixtures, each signal's
-  fire/control cases, determinism, wording rules, per-model separation).
+  fire/control cases, determinism, wording rules, per-model separation) and
+  `testing/integration/test_identity_video.py` (frame targets, sequential
+  decode alignment on a synthetic mp4, median/spread, majority status rule,
+  frame cache reuse, pose skip for video).
 - UI: `ui/testing/identity-eval.test.ts` and
   `ui/testing/identity-checkpoint.test.ts` (`npx sucrase-node
   testing/<file>.test.ts`); the latter covers the retention-series builder

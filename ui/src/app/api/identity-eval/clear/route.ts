@@ -3,6 +3,7 @@
 import { NextResponse } from 'next/server';
 import { getIdentityJobContext, readRunState, pidAlive } from '@/server/identityEval';
 import fsp from 'fs/promises';
+import path from 'path';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -29,6 +30,8 @@ export async function POST(request: Request) {
   await fsp.rm(context.resultsPath, { force: true });
   await fsp.rm(context.progressPath, { force: true });
   await fsp.rm(context.runStatePath, { force: true });
+  // video-sample stills belong to results.json (still_path), so they go with it
+  await fsp.rm(path.join(context.identityDir, 'frames'), { recursive: true, force: true });
   if (includeCache) {
     await fsp.rm(context.cacheDir, { recursive: true, force: true });
   }
