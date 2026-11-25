@@ -1940,6 +1940,9 @@ class DatasetConfig:
         self.default_caption: str = kwargs.get('default_caption', None)
         # trigger word for just this dataset
         self.trigger_word: str = kwargs.get('trigger_word', None)
+        # train.per_image_adaptive_lr_recaption may rewrite this dataset's captions;
+        # false keeps every caption here as written
+        self.auto_recaption: bool = kwargs.get('auto_recaption', True) is not False
         isolation = kwargs.get('identity_isolation')
         self.identity_isolation_raw = isolation
         self.identity_isolation = None

@@ -343,6 +343,32 @@ def test_skips_non_images_and_composite(tmp_path):
         mgr.close()
 
 
+def test_dataset_opted_out_of_auto_recaption_is_left_alone(tmp_path):
+    logs = []
+    mgr = rc.RecaptionManager(RecaptionConfig(enabled=True), save_root=str(tmp_path / "out"), total_steps=1000,
+                              log_fn=logs.append, backend_factory=lambda: _FakeBackend(["[trigger] new"] * 4))
+    w = PerImageAdaptiveLR(log_fn=lambda *_: None)
+    try:
+        off = _image(tmp_path, "off.png")
+        on = _image(tmp_path, "on.png")
+        off_item = _item(off)
+        off_item.dataset_config.auto_recaption = False
+        off_item.dataset_config.folder_path = str(tmp_path / "hand_captioned")
+        _mark_stuck(w, off, 0.9)
+        _mark_stuck(w, on, 0.9)
+        w.newly_stuck = {off, on}  # both became stuck in this window
+        mgr.on_window(10, w, {off: [off_item], on: [_item(on)]})
+        # opted-out images are not queued and not recorded, so a resumed run can opt back in
+        assert off not in mgr.items
+        assert mgr.items[on]["status"] == "pending"
+        w.newly_stuck = {off}
+        mgr.on_window(20, w, {off: [off_item]})
+        assert off not in mgr.items
+        assert sum("auto recaption is off" in m for m in logs) == 1
+    finally:
+        mgr.close()
+
+
 def test_peer_sync_resets_recaptioned_items(tmp_path):
     state = tmp_path / rc.STATE_FILENAME
     state.write_text(json.dumps({"resets": [[1, "x"], [2, "y"]]}), encoding="utf-8")

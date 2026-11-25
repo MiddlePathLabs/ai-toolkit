@@ -529,6 +529,18 @@ const docs: { [key: string]: ConfigDoc } = {
       </>
     ),
   },
+  'datasets.auto_recaption': {
+    title: 'Auto Recaption',
+    description: (
+      <>
+        Whether training-time auto recaption may rewrite this dataset&apos;s captions. It only shows while Auto
+        Recaption is on in the training settings, and it is on for every dataset by default. Turn it off to keep a
+        dataset&apos;s captions exactly as written (for example hand-written captions, or a regularization set):
+        its images are still tracked by adaptive LR, but stuck ones are never sent to the captioner. You can turn it
+        back on for a resumed run and those images become eligible again.
+      </>
+    ),
+  },
   'datasets.auto_frame_count': {
     title: 'Auto Frame Count',
     description: (

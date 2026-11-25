@@ -526,6 +526,7 @@ class RecaptionManager:
         self._gpu_retry_after = 0.0
         self._no_backend_logged = False
         self._cutoff_logged = False
+        self._opted_out_logged: set = set()
         self._closed = False
         self._load_state()
         if proposals_only_reason and not cfg.proposals_only:
@@ -608,6 +609,17 @@ class RecaptionManager:
         if entry is not None and entry.get("status") in ("pending", "gave_up", "proposed", "skipped"):
             return False
         if entry is not None and entry.get("request_failures", 0) >= _MAX_REQUEST_FAILURES:
+            return False
+        dc = file_item.dataset_config
+        if getattr(dc, "auto_recaption", True) is False:
+            # not stored as "skipped": turning the dataset back on for a resumed run
+            # makes its images eligible again. Logged once per dataset.
+            folder = getattr(dc, "folder_path", None) or getattr(dc, "dataset_path", None) or "?"
+            if folder not in self._opted_out_logged:
+                self._opted_out_logged.add(folder)
+                name = os.path.basename(str(folder).rstrip("/\\")) or str(folder)
+                self._log(f"[recaption] {name}: auto recaption is off for this dataset; "
+                          f"its stuck images keep their captions")
             return False
         reason = self._skip_reason(file_item)
         if reason:

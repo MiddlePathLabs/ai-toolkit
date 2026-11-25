@@ -143,6 +143,8 @@ export interface DatasetConfig {
   control_path_2?: string | null;
   control_path_3?: string | null;
   auto_frame_count?: boolean;
+  // false: training-time auto recaption leaves this dataset's captions alone
+  auto_recaption?: boolean;
   // Per-dataset depth overrides; undefined means inherit the global depth config.
   depth_loss_weight?: number;
   depth_loss_min_t?: number;

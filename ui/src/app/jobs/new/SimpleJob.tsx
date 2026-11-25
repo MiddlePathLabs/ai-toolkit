@@ -3071,6 +3071,16 @@ export default function SimpleJob({
                           checked={dataset.is_reg || false}
                           onChange={value => setJobConfig(value, `config.process[0].datasets[${i}].is_reg`)}
                         />
+                        {adaptiveLrEnabled && recaptionConfig?.enabled && (
+                          <Checkbox
+                            label="Auto Recaption"
+                            checked={dataset.auto_recaption !== false}
+                            onChange={value =>
+                              setJobConfig(value ? undefined : false, `config.process[0].datasets[${i}].auto_recaption`)
+                            }
+                            docKey="datasets.auto_recaption"
+                          />
+                        )}
                         {modelArch?.additionalSections?.includes('datasets.auto_frame_count') && (
                           <Checkbox
                             label="Auto Frame Count"
