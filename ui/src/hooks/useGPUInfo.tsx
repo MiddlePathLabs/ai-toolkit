@@ -17,7 +17,8 @@ export default function useGPUInfo(gpuIds: null | number[] = null, reloadInterva
   const gpuIdsKey = gpuIds ? gpuIds.join(',') : null;
   const gpuList: GpuInfo[] = useMemo(() => {
     if (!gpu) return [];
-    let gpus = [...gpu.gpus].sort((a, b) => a.index - b.index);
+    // one entry per GPU index (last wins), even if a sample carries duplicates
+    let gpus = [...new Map(gpu.gpus.map(g => [g.index, g] as const)).values()].sort((a, b) => a.index - b.index);
     if (gpuIdsKey !== null) {
       const ids = gpuIdsKey === '' ? [] : gpuIdsKey.split(',').map(Number);
       gpus = gpus.filter(g => ids.includes(g.index));

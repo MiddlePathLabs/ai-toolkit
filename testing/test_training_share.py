@@ -167,6 +167,25 @@ def test_lead_helper_roundtrip_over_files(tmp_path):
     assert helper.stop_loop and not helper.running
 
 
+def test_render_estimate_is_per_pass_when_helper_renders_a_backlog(tmp_path):
+    # a helper joining late renders every queued preview pass in its first
+    # round; the lead must size later render rounds by ONE pass, not the sum
+    lead, helper = _states(tmp_path)
+    lead.hook_begin()
+    helper.hook_begin()
+    helper.exclude_time(60.0)
+    helper.exclude_time(64.0)
+    for _ in range(helper.my_target_steps(1)):
+        helper.hook_end_of_step(step=0, is_save_step=False, is_sample_step=False, is_last_step=False)
+    for _ in range(lead.my_target_steps(1)):
+        lead.hook_end_of_step(step=0, is_save_step=False, is_sample_step=False, is_last_step=False)
+    assert lead.round_no == 2
+    assert lead._render_s_est == pytest.approx(62.0)
+    # the helper's next round counts its renders from zero
+    helper._begin_round(2)
+    assert helper.renders_this_round == 0 and helper.render_s_this_round == 0.0
+
+
 def test_save_step_forces_early_round_close(tmp_path):
     lead, helper = _states(tmp_path)
     lead.hook_begin()

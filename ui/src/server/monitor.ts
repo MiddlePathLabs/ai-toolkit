@@ -471,10 +471,13 @@ class SystemMonitor {
   private flushNvBatch(): void {
     this.nvFlushTimer = null;
     if (this.nvBatch.length === 0) return;
+    // A stalled nvidia-smi can flush several ticks at once; keep the newest line per GPU.
+    const latestByIndex = new Map<number, GpuInfo>();
+    for (const gpu of this.nvBatch) latestByIndex.set(gpu.index, gpu);
     this.latestGpu = {
       hasNvidiaSmi: true,
       isMac: false,
-      gpus: this.nvBatch.sort((a, b) => a.index - b.index),
+      gpus: [...latestByIndex.values()].sort((a, b) => a.index - b.index),
     };
     this.nvBatch = [];
   }

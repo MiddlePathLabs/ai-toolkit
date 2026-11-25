@@ -322,6 +322,9 @@ class ShareState:
         # per-step timing) and the lead's estimate of one render pass, used to
         # shrink the helper's share of the round it renders in
         self.render_s_this_round = 0.0
+        # preview passes rendered this round (a helper joining late can render a
+        # backlog of several), so the lead can estimate the time of one pass
+        self.renders_this_round = 0
         self.helper_renders = False
         self._render_s_est: Optional[float] = None
         self._t_lead: Optional[float] = None
@@ -433,7 +436,7 @@ class ShareState:
         if int(job.get("round", -1)) != int(round_no):
             raise ShareProtocolError(f"[share] round {round_no}: job.json is from another round: {job}")
         meta = _load_meta(path)
-        meta = {k: (float(v) if k in ("steps", "seconds", "render_s") else v) for k, v in meta.items()}
+        meta = {k: (float(v) if k in ("steps", "seconds", "render_s", "renders") else v) for k, v in meta.items()}
         return _load_sd(path), meta
 
     def write_delta(self, round_no: int, delta: Dict, seconds: float = 0.0) -> None:
@@ -458,7 +461,8 @@ class ShareState:
             _save_sd(
                 os.path.join(rd, DELTA_FILE), delta,
                 metadata={"round": int(round_no), "steps": int(self.steps_this_round), "seconds": round(seconds, 1),
-                          "render_s": round(self.render_s_this_round, 1)},
+                          "render_s": round(self.render_s_this_round, 1),
+                          "renders": int(self.renders_this_round)},
             )
         except (OSError, SafetensorError):
             if (os.path.exists(os.path.join(rd, JOB_FILE))
@@ -607,6 +611,7 @@ class ShareState:
         if seconds <= 0:
             return
         self.render_s_this_round += float(seconds)
+        self.renders_this_round += 1
         if self._round_t0 is not None:
             self._round_t0 += float(seconds)
 
@@ -677,6 +682,7 @@ class ShareState:
         self.steps_this_round = 0
         self.delta_written = False
         self.render_s_this_round = 0.0
+        self.renders_this_round = 0
         self._round_t0 = time.time()
 
     # ------------------------------------------------------------ hook points
@@ -846,8 +852,11 @@ class ShareState:
                 )
                 render_s = float(meta.get("render_s") or 0)
                 if render_s > 0:
-                    self._render_s_est = render_s
-                    self._log(f"[share] round {self.round_no}: helper rendered previews ({render_s:.0f}s)")
+                    # estimate ONE pass: a late-joining helper may render a backlog in one round
+                    renders = max(1, int(float(meta.get("renders") or 1)))
+                    self._render_s_est = render_s / renders
+                    passes = f", {renders} passes" if renders > 1 else ""
+                    self._log(f"[share] round {self.round_no}: helper rendered previews ({render_s:.0f}s{passes})")
                 if (self.adaptive and self.steps_this_round and helper_steps
                         and float(meta.get("seconds") or 0) > 0):
                     # equal wall-clock per round needs the slower card on the
