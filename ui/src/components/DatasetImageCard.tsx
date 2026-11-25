@@ -267,6 +267,7 @@ const DatasetImageCard: React.FC<DatasetImageCardProps> = ({
               })}
             />
           )}
+          {!isItAudio && <FileNameLabel path={imageUrl} />}
           {isItAVideo && loaded && (
             <div className="absolute bottom-2 left-2 bg-gray-900/70 rounded-full p-2 pointer-events-none">
               <FaPlay className="w-3 h-3 text-white" />
@@ -341,6 +342,28 @@ const DatasetImageCard: React.FC<DatasetImageCardProps> = ({
         ) : (
           <div className="w-full h-full flex items-center justify-center text-gray-400">Loading caption...</div>
         )}
+      </div>
+    </div>
+  );
+};
+
+/**
+ * Faint filename over the top-left of the media. Long names are cut in the middle so the
+ * end (index + extension) stays visible; hovering the card shows the full name, wrapped.
+ */
+const FileNameLabel = ({ path }: { path: string }) => {
+  const name = path.replace(/^.*[\\/]/, '');
+  const tailLen = Math.min(14, Math.floor(name.length / 2));
+  const head = name.slice(0, name.length - tailLen);
+  const tail = name.slice(name.length - tailLen);
+  return (
+    <div className="absolute top-1 left-1 right-20 pointer-events-none select-none">
+      <div className="inline-flex max-w-full rounded bg-black/30 px-1.5 py-0.5 font-mono text-[10px] leading-tight text-white/45 transition-colors group-hover:bg-black/70 group-hover:text-white/90">
+        <span className="flex min-w-0 group-hover:hidden">
+          <span className="truncate">{head}</span>
+          <span className="shrink-0 whitespace-pre">{tail}</span>
+        </span>
+        <span className="hidden break-all group-hover:inline">{name}</span>
       </div>
     </div>
   );
