@@ -448,6 +448,19 @@ export const concurrencyOptions: SelectOption[] = [
     { value: '16', label: '16' },
 ];
 
+// Thinking control for the OpenAI-compatible captioner. 'default' leaves it to the server.
+export const reasoningEffortOptions: SelectOption[] = [
+    { value: 'default', label: 'Server default' },
+    { value: 'none', label: 'Off' },
+    { value: 'minimal', label: 'Minimal' },
+    { value: 'low', label: 'Low' },
+    { value: 'medium', label: 'Medium' },
+    { value: 'high', label: 'High' },
+];
+
+// Mirrors THINKING_BUDGETS in extensions_built_in/captioner/OpenAICaptioner.py.
+export const thinkingBudgetDefaults: Record<string, number> = { minimal: 256, low: 1024, medium: 4096, high: 16384 };
+
 export const videoFramesOptions: SelectOption[] = [
     { value: '4', label: '4' },
     { value: '8', label: '8 (default)' },

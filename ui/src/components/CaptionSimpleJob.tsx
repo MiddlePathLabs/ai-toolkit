@@ -21,6 +21,8 @@ import {
   captionerTypes,
   concurrencyOptions,
   videoFramesOptions,
+  reasoningEffortOptions,
+  thinkingBudgetDefaults,
   defaultQtype,
   groupedCaptionerTypes,
   maxNewTokensOptions,
@@ -394,6 +396,32 @@ const CaptionSimpleJob: React.FC<Props> = ({ jobConfig, setJobConfig, gpuIDs, se
                   max={2}
                 />
               </div>
+              <div className="mt-4">
+                <SelectInput
+                  label="Thinking Effort"
+                  docKey="config.process[0].caption.reasoning_effort"
+                  value={caption.reasoning_effort || 'default'}
+                  onChange={value =>
+                    setJobConfig(value === 'default' ? undefined : value, 'config.process[0].caption.reasoning_effort')
+                  }
+                  options={reasoningEffortOptions}
+                />
+              </div>
+              {caption.reasoning_effort && caption.reasoning_effort !== 'none' && (
+                <div className="mt-4">
+                  <NumberInput
+                    label="Thinking Budget (tokens)"
+                    docKey="config.process[0].caption.thinking_budget"
+                    value={caption.thinking_budget ?? null}
+                    onChange={value =>
+                      setJobConfig(value && value > 0 ? value : undefined, 'config.process[0].caption.thinking_budget')
+                    }
+                    placeholder={`${thinkingBudgetDefaults[caption.reasoning_effort] ?? ''} (default)`}
+                    min={0}
+                    allowEmpty
+                  />
+                </div>
+              )}
             </>
           )}
           {additionalSections.includes('caption.video_fps') && (

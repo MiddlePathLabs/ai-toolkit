@@ -619,6 +619,8 @@ export interface CaptionProcessConfig {
     api_base_url?: string;
     api_key?: string;
     temperature?: number;
+    reasoning_effort?: 'none' | 'minimal' | 'low' | 'medium' | 'high';
+    thinking_budget?: number;
     concurrency?: number;
     video_frames?: number;
     request_timeout?: number;

@@ -13,6 +13,10 @@ Config (under `caption:`):
   model_name_or_path  the model name the server expects in the request
   caption_prompt / system_prompt / max_res / max_new_tokens
   temperature      default 0.2
+  reasoning_effort thinking: unset/"default" = server default, "none" = off,
+                   "minimal"/"low"/"medium"/"high" = on with a thinking token budget
+  thinking_budget  thinking tokens for low..high (default per effort, see THINKING_BUDGETS);
+                   added on top of max_new_tokens so thinking cannot crowd out the caption
   concurrency      parallel requests, default 2
   video_frames     stills sampled per video, default 8
   request_timeout  seconds per request, default 300
@@ -43,6 +47,10 @@ from .BaseCaptioner import BaseCaptioner, CaptionConfig
 IMAGE_EXTENSIONS = {"jpg", "jpeg", "png", "bmp", "webp"}
 VIDEO_EXTENSIONS = {"mp4", "mov", "webm", "mkv", "avi"}
 RETRY_STATUS = {408, 409, 425, 429, 500, 502, 503, 504}
+REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high")
+# Default thinking budget per effort. Sent as thinking_budget_tokens (llama.cpp caps the
+# reasoning at it); servers that do not know the field ignore it and use reasoning_effort.
+THINKING_BUDGETS = {"minimal": 256, "low": 1024, "medium": 4096, "high": 16384}
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 
 
@@ -91,6 +99,16 @@ class OpenAICaptionConfig(CaptionConfig):
         self.video_frames = max(1, int(kwargs.get("video_frames", 8)))
         self.request_timeout = float(kwargs.get("request_timeout", 300))
         self.max_retries = max(0, int(kwargs.get("max_retries", 3)))
+        effort = str(kwargs.get("reasoning_effort", None) or "").strip().lower()
+        if effort in ("", "default"):
+            effort = None
+        elif effort in ("off", "disabled", "false"):
+            effort = "none"
+        if effort is not None and effort not in REASONING_EFFORTS:
+            raise ValueError(f"reasoning_effort must be one of {REASONING_EFFORTS} or 'default', got {effort!r}")
+        self.reasoning_effort = effort
+        budget = kwargs.get("thinking_budget", None)
+        self.thinking_budget = int(budget) if budget not in (None, "") and int(budget) > 0 else None
         self.extra_body = kwargs.get("extra_body", None) or {}
         if not isinstance(self.extra_body, dict):
             raise ValueError("extra_body must be a mapping")
@@ -209,8 +227,26 @@ class OpenAICaptioner(BaseCaptioner):
         }
         if cc.temperature is not None:
             payload["temperature"] = cc.temperature
+        self.apply_reasoning(payload)
         payload.update(cc.extra_body)
         return payload
+
+    def apply_reasoning(self, payload: dict) -> None:
+        """Thinking control. Left untouched (server default) unless reasoning_effort is set."""
+        cc = self.caption_config
+        effort = cc.reasoning_effort
+        if effort is None:
+            return
+        payload["reasoning_effort"] = effort
+        if effort == "none":
+            return
+        budget = cc.thinking_budget or THINKING_BUDGETS[effort]
+        # max_tokens counts reasoning too; reserve the budget on top of the caption length.
+        payload["max_tokens"] = int(cc.max_new_tokens) + budget
+        # The OpenAI API rejects unknown fields; everything else (llama.cpp, vLLM, Ollama,
+        # LM Studio) ignores ones it does not support.
+        if "api.openai.com" not in self.chat_url:
+            payload["thinking_budget_tokens"] = budget
 
     # ---- request / response ---------------------------------------------
 

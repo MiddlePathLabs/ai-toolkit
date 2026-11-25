@@ -1446,6 +1446,30 @@ const docs: { [key: string]: ConfigDoc } = {
       </>
     ),
   },
+  'config.process[0].caption.reasoning_effort': {
+    title: 'Thinking Effort',
+    summary: 'How much a reasoning model thinks before writing each caption.',
+    description: (
+      <>
+        <b>Server default</b> sends nothing, so the server's own setting applies. <b>Off</b> sends{' '}
+        <code>reasoning_effort: "none"</code>, which disables thinking on llama.cpp, Ollama and models with an on/off
+        switch such as Qwen3; captions come back much faster. <b>Minimal</b> to <b>High</b> send that{' '}
+        <code>reasoning_effort</code> plus a thinking token budget (<code>thinking_budget_tokens</code>, which
+        llama.cpp enforces). Models with only on/off thinking treat all of them as on, so the budget is what makes them
+        differ.
+        <br />
+        <br />
+        The budget is added on top of Max New Tokens, so thinking cannot use up the caption&apos;s tokens. Values in{' '}
+        <code>extra_body</code> override these.
+      </>
+    ),
+  },
+  'config.process[0].caption.thinking_budget': {
+    title: 'Thinking Budget',
+    summary: 'Maximum thinking tokens per caption.',
+    description:
+      'Leave blank for the effort default (Minimal 256, Low 1024, Medium 4096, High 16384). Enforced by llama.cpp; other servers may ignore it and use only the effort level.',
+  },
   'config.process[0].caption.api_model': {
     title: 'Model Name',
     summary: 'The model id sent in each request.',
