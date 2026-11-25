@@ -379,7 +379,10 @@ def _build_network(dit, keep, rank, alpha, strength, target_lin_modules):
         text_encoder=None,
         unet=dit,
         lora_dim=rank,
-        multiplier=float(strength),
+        # Construct at 1.0: LoRASpecialNetwork.__init__ assigns multiplier before
+        # any modules exist, and a non-1.0 value trips _update_torch_multiplier
+        # ("There are not any lora modules"). activate() applies `strength`.
+        multiplier=1.0,
         alpha=float(alpha),
         train_unet=True,
         train_text_encoder=False,
