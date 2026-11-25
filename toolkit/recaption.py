@@ -159,6 +159,23 @@ def _atomic_write_text(path: str, text: str) -> None:
             time.sleep(0.05 * (attempt + 1))
 
 
+def dataset_recaption_block_reason(dc) -> Optional[str]:
+    """Why a whole dataset is kept out of auto recaption, or None. Only photo datasets
+    are recaptioned: audio datasets (do_audio) and video datasets (num_frames > 1)
+    are always left alone, as is any dataset with auto_recaption: false."""
+    if getattr(dc, "auto_recaption", True) is False:
+        return "auto recaption is off for this dataset"
+    if getattr(dc, "do_audio", False):
+        return "audio dataset (do_audio), only photo datasets are recaptioned"
+    try:
+        frames = int(getattr(dc, "num_frames", 1) or 1)
+    except (TypeError, ValueError):
+        frames = 1
+    if frames > 1:
+        return f"video dataset ({frames} frames), only photo datasets are recaptioned"
+    return None
+
+
 def caption_target(file_item) -> dict:
     """Where this item's caption comes from, mirroring FileItemDTO.load_caption()."""
     source = getattr(file_item, "caption_source_path", None)
@@ -611,15 +628,15 @@ class RecaptionManager:
         if entry is not None and entry.get("request_failures", 0) >= _MAX_REQUEST_FAILURES:
             return False
         dc = file_item.dataset_config
-        if getattr(dc, "auto_recaption", True) is False:
-            # not stored as "skipped": turning the dataset back on for a resumed run
-            # makes its images eligible again. Logged once per dataset.
+        blocked = dataset_recaption_block_reason(dc)
+        if blocked:
+            # not stored as "skipped": changing the dataset's settings for a resumed
+            # run makes its images eligible again. Logged once per dataset.
             folder = getattr(dc, "folder_path", None) or getattr(dc, "dataset_path", None) or "?"
             if folder not in self._opted_out_logged:
                 self._opted_out_logged.add(folder)
                 name = os.path.basename(str(folder).rstrip("/\\")) or str(folder)
-                self._log(f"[recaption] {name}: auto recaption is off for this dataset; "
-                          f"its stuck images keep their captions")
+                self._log(f"[recaption] {name}: {blocked}; its stuck images keep their captions")
             return False
         reason = self._skip_reason(file_item)
         if reason:

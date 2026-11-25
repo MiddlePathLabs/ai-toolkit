@@ -3073,8 +3073,13 @@ export default function SimpleJob({
                         />
                         {adaptiveLrEnabled && recaptionConfig?.enabled && (
                           <Checkbox
-                            label="Auto Recaption"
-                            checked={dataset.auto_recaption !== false}
+                            label={
+                              dataset.do_audio || (dataset.num_frames ?? 1) > 1
+                                ? 'Auto Recaption (photo datasets only)'
+                                : 'Auto Recaption'
+                            }
+                            checked={dataset.auto_recaption !== false && !dataset.do_audio && (dataset.num_frames ?? 1) <= 1}
+                            disabled={!!dataset.do_audio || (dataset.num_frames ?? 1) > 1}
                             onChange={value =>
                               setJobConfig(value ? undefined : false, `config.process[0].datasets[${i}].auto_recaption`)
                             }

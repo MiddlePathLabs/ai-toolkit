@@ -537,7 +537,8 @@ const docs: { [key: string]: ConfigDoc } = {
         Recaption is on in the training settings, and it is on for every dataset by default. Turn it off to keep a
         dataset&apos;s captions exactly as written (for example hand-written captions, or a regularization set):
         its images are still tracked by adaptive LR, but stuck ones are never sent to the captioner. You can turn it
-        back on for a resumed run and those images become eligible again.
+        back on for a resumed run and those images become eligible again. Only photo datasets are recaptioned: a
+        dataset with Do Audio on, or with more than 1 frame, is always left alone and the box is greyed out.
       </>
     ),
   },

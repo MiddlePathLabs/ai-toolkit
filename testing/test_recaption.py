@@ -369,6 +369,43 @@ def test_dataset_opted_out_of_auto_recaption_is_left_alone(tmp_path):
         mgr.close()
 
 
+def test_audio_and_video_datasets_are_never_recaptioned(tmp_path):
+    logs = []
+    mgr = rc.RecaptionManager(RecaptionConfig(enabled=True), save_root=str(tmp_path / "out"), total_steps=1000,
+                              log_fn=logs.append, backend_factory=lambda: _FakeBackend(["[trigger] new"] * 4))
+    w = PerImageAdaptiveLR(log_fn=lambda *_: None)
+    try:
+        audio, video, photo = (_image(tmp_path, f"{n}.png") for n in ("audio", "video", "photo"))
+        audio_item, video_item = _item(audio), _item(video)
+        audio_item.dataset_config.do_audio = True
+        audio_item.dataset_config.folder_path = str(tmp_path / "voice_clips")
+        video_item.dataset_config.num_frames = 81
+        video_item.dataset_config.folder_path = str(tmp_path / "clips")
+        photo_item = _item(photo)
+        photo_item.dataset_config.num_frames = 1
+        photo_item.dataset_config.do_audio = False
+        for p in (audio, video, photo):
+            _mark_stuck(w, p, 0.9)
+        w.newly_stuck = {audio, video, photo}
+        mgr.on_window(10, w, {audio: [audio_item], video: [video_item], photo: [photo_item]})
+        assert audio not in mgr.items and video not in mgr.items
+        assert mgr.items[photo]["status"] == "pending"
+        assert any("audio dataset" in m for m in logs)
+        assert any("video dataset (81 frames)" in m for m in logs)
+    finally:
+        mgr.close()
+
+
+def test_dataset_block_reason():
+    from types import SimpleNamespace as NS
+
+    assert rc.dataset_recaption_block_reason(NS()) is None
+    assert rc.dataset_recaption_block_reason(NS(num_frames=1, do_audio=False)) is None
+    assert "off" in rc.dataset_recaption_block_reason(NS(auto_recaption=False))
+    assert "audio" in rc.dataset_recaption_block_reason(NS(do_audio=True))
+    assert "video" in rc.dataset_recaption_block_reason(NS(num_frames=2))
+
+
 def test_peer_sync_resets_recaptioned_items(tmp_path):
     state = tmp_path / rc.STATE_FILENAME
     state.write_text(json.dumps({"resets": [[1, "x"], [2, "y"]]}), encoding="utf-8")
