@@ -197,7 +197,8 @@ def _model_cache_identity(model) -> str:
     for key, value in kwargs.items():
         entry = {"value": str(value)}
         try:
-            if os.path.isfile(value):
+            # str/PathLike only: a bool/int is an fd to isfile/open (True -> stdout)
+            if isinstance(value, (str, os.PathLike)) and os.path.isfile(value):
                 entry["fingerprint"] = _content_fingerprint(value)
         except (OSError, IOError, TypeError):
             pass

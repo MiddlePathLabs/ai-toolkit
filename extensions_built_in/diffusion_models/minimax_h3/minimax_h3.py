@@ -271,6 +271,28 @@ def maybe_default_h3_training_adapter(model_config) -> bool:
     return True
 
 
+def _kohya_to_peft_keys(state_dict, transformer):
+    """Rename kohya ``lora_unet_<path_with_underscores>.*`` keys (Fizgig and
+    sd-scripts H3 adapters) to the dotted ``transformer.<path>.*`` form that
+    LoRASpecialNetwork(is_transformer=True) loads. The stem is matched against
+    the transformer's real module paths, because underscores inside names such
+    as ``qkv_proj`` make a blind ``_`` -> ``.`` replace ambiguous. Keys with no
+    match are left unchanged."""
+    if not any(k.startswith("lora_unet_") for k in state_dict):
+        return state_dict
+    stems = {
+        "lora_unet_" + name.replace(".", "_"): name
+        for name, _ in transformer.named_modules()
+        if name
+    }
+    out = {}
+    for key, value in state_dict.items():
+        stem, dot, suffix = key.partition(".")
+        path = stems.get(stem)
+        out[f"transformer.{path}.{suffix}" if path and dot else key] = value
+    return out
+
+
 class MinimaxH3Model(BaseModel):
     arch = "minimax_h3"
     # video flow shift; audio stays on audio_sigma_shift, remapped from this
@@ -545,6 +567,7 @@ class MinimaxH3Model(BaseModel):
             if k.endswith("lora_A.weight") or k.endswith("lora_down.weight")
         )
         dim = int(lora_state_dict[dim_key].shape[0])
+        lora_state_dict = _kohya_to_peft_keys(lora_state_dict, transformer)
         lora_state_dict = self.convert_lora_weights_before_load(lora_state_dict)
 
         network_config = NetworkConfig(
@@ -576,6 +599,21 @@ class MinimaxH3Model(BaseModel):
         network.force_to(self.device_torch, dtype=self.torch_dtype)
         network._update_torch_multiplier()
         network.load_weights(lora_state_dict)
+        expected = set(network.state_dict().keys())
+        # same key normalization LoRASpecialNetwork.load_weights applies in
+        # peft format (lora_A/B -> lora_down/up, dots -> $$ except the suffix)
+        loaded = [k for k in lora_state_dict if k.replace("lora_A", "lora_down")
+                  .replace("lora_B", "lora_up").replace(".", "$$")
+                  .replace("$$lora_down$$", ".lora_down.")
+                  .replace("$$lora_up$$", ".lora_up.") in expected]
+        if not loaded:
+            raise ValueError(
+                f"Assistant LoRA {lora_path}: none of its keys match the H3 "
+                f"transformer (first key: {next(iter(lora_state_dict))})"
+            )
+        self.print_and_status_update(
+            f"Assistant LoRA: loaded {len(loaded)} tensors"
+        )
 
         # frozen: the adapter shapes the training distribution but is never
         # itself trained, so its params must not collect gradients
@@ -622,12 +660,29 @@ class MinimaxH3Model(BaseModel):
     def _load_tokenizer_processor(self):
         from transformers import AutoTokenizer, AutoProcessor
 
-        tokenizer = AutoTokenizer.from_pretrained(
-            ORIGINAL_REPO, subfolder="FL2VA/tokenizer"
-        )
-        processor = AutoProcessor.from_pretrained(
-            ORIGINAL_REPO, subfolder="FL2VA/processor"
-        )
+        from huggingface_hub import snapshot_download
+
+        def _load(cls, subfolder):
+            # Cache first, from the snapshot folder itself: a Hub-id lookup
+            # rewrites refs/main and .no_exist in the HF cache even when every
+            # file is present, and dies when that cache is not writable. A
+            # cache-only Hub-id load doesn't work either: AutoTokenizer probes
+            # a config.json this subfolder doesn't have. Hub only on a miss.
+            try:
+                root = snapshot_download(
+                    ORIGINAL_REPO,
+                    allow_patterns=[f"{subfolder}/*"],
+                    local_files_only=True,
+                )
+                local = os.path.join(root, *subfolder.split("/"))
+                if os.path.isdir(local) and os.listdir(local):
+                    return cls.from_pretrained(local)
+            except Exception:
+                pass
+            return cls.from_pretrained(ORIGINAL_REPO, subfolder=subfolder)
+
+        tokenizer = _load(AutoTokenizer, "FL2VA/tokenizer")
+        processor = _load(AutoProcessor, "FL2VA/processor")
         return tokenizer, processor
 
     def _te_source_path(self):

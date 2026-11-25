@@ -68,6 +68,19 @@ from toolkit.train_tools import get_torch_dtype
 # useful for cheap UI refreshes, but they alias a same-size replacement whose
 # mtime is restored.  Fingerprint each source once while the DTO is prepared
 # and carry the result through all cache-key builders.
+def _is_path_file(value) -> bool:
+    """os.path.isfile, but only for real paths (str / PathLike).
+
+    os.path.isfile and open() both accept an int as a file *descriptor*, and
+    bool is an int: a ``True`` config flag would stat fd 1 -- a regular file
+    when stdout is redirected to a log, as the UI does for jobs -- and the
+    ``with open(True)`` in content_fingerprint then closes the job's stdout
+    (every later print fails with EBADF)."""
+    if not isinstance(value, (str, os.PathLike)):
+        return False
+    return os.path.isfile(value)
+
+
 def content_fingerprint(path: str, chunk_size: int = 1024 * 1024) -> str:
     """Return a stable SHA-256 fingerprint for one cache source.
 
@@ -75,6 +88,9 @@ def content_fingerprint(path: str, chunk_size: int = 1024 * 1024) -> str:
     this helper must not memoize by stat fields because that would reintroduce
     the same-size/same-mtime alias this provenance is intended to prevent.
     """
+    if not isinstance(path, (str, os.PathLike)):
+        # never let an int/bool reach open() as a file descriptor
+        raise TypeError(f"content_fingerprint needs a path, got {type(path).__name__}")
     digest = hashlib.sha256()
     with open(path, "rb") as source:
         for chunk in iter(lambda: source.read(chunk_size), b""):
@@ -86,7 +102,7 @@ def _fingerprint_optional(path: str) -> str:
     if path is None:
         return ""
     try:
-        return content_fingerprint(path) if os.path.isfile(path) else str(path)
+        return content_fingerprint(path) if _is_path_file(path) else str(path)
     except (OSError, IOError, TypeError):
         # Missing controls are still part of identity by their path; the
         # producer will raise the actionable load error when it is consumed.
@@ -189,7 +205,7 @@ def _latent_cache_model_identity(model) -> str:
     def _path_identity(value):
         entry = {"value": str(value)}
         try:
-            if os.path.isfile(value):
+            if _is_path_file(value):
                 entry["fingerprint"] = _memoized_fingerprint(fingerprints, value)
         except (OSError, IOError, TypeError):
             pass
@@ -2464,7 +2480,7 @@ class LatentCachingFileItemDTOMixin:
         else:
             self._source_content_fingerprint = (
                 content_fingerprint(path)
-                if path and os.path.isfile(path) else str(path or "")
+                if _is_path_file(path) else str(path or "")
             )
             if fingerprint_cache is not None:
                 fingerprint_cache[path] = self._source_content_fingerprint
