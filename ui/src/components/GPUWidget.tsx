@@ -4,9 +4,10 @@ import { Thermometer, Zap, Clock, HardDrive, Fan, Cpu } from 'lucide-react';
 
 interface GPUWidgetProps {
   gpu: GpuInfo;
+  role?: string;
 }
 
-export default function GPUWidget({ gpu }: GPUWidgetProps) {
+export default function GPUWidget({ gpu, role }: GPUWidgetProps) {
   const formatMemory = (mb: number): string => {
     return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`;
   };
@@ -26,6 +27,7 @@ export default function GPUWidget({ gpu }: GPUWidgetProps) {
           <h2 className="font-semibold text-gray-100">{gpu.name}</h2>
           <span className="px-2 py-0.5 bg-gray-700 rounded-full text-xs text-gray-300"># {gpu.index}</span>
         </div>
+        {role && <span className="px-2 py-0.5 bg-blue-500/10 text-blue-400 rounded-full text-xs">{role}</span>}
       </div>
 
       <div className="p-4 space-y-4">

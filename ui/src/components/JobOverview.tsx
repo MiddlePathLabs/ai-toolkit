@@ -13,18 +13,45 @@ interface JobOverviewProps {
   job: Job;
 }
 
+const COMPANION_ROLE: Record<string, string> = {
+  helper: 'Helper',
+  previews: 'Previews',
+  helper_previews: 'Helper + Previews',
+};
+
+// Second-GPU companion (toolkit/companion.py): { mode, gpu } on process[0].
+function getCompanion(jobConfig: string | null | undefined): { gpu: number; role: string } | null {
+  if (!jobConfig) return null;
+  try {
+    const companion = JSON.parse(jobConfig)?.config?.process?.[0]?.companion;
+    const mode = companion?.mode ?? 'off';
+    const gpu = parseInt(`${companion?.gpu ?? ''}`.trim());
+    if (mode === 'off' || !COMPANION_ROLE[mode] || Number.isNaN(gpu)) return null;
+    return { gpu, role: COMPANION_ROLE[mode] };
+  } catch {
+    return null;
+  }
+}
+
 export default function JobOverview({ job }: JobOverviewProps) {
-  const gpuIds = useMemo(() => {
+  const mainGpuIds = useMemo(() => {
     if (job.gpu_ids === 'mps') {
       return [0]; // For MPS, we can just return a single GPU ID since it's virtualized
     }
     return job.gpu_ids.split(',').map(id => parseInt(id));
   }, [job.gpu_ids]);
+  const companion = useMemo(
+    () => (job.gpu_ids === 'mps' ? null : getCompanion(job.job_config)),
+    [job.gpu_ids, job.job_config],
+  );
+  const gpuIds = useMemo(
+    () => (companion && !mainGpuIds.includes(companion.gpu) ? [...mainGpuIds, companion.gpu] : mainGpuIds),
+    [mainGpuIds, companion],
+  );
   const { log, status: statusLog, refresh: refreshLog } = useJobLog(job.id, 2000);
   const logRef = useRef<HTMLDivElement>(null);
   // Track whether we should auto-scroll to bottom
   const [isScrolledToBottom, setIsScrolledToBottom] = useState(true);
-  console.log('job.gpu_ids', job.gpu_ids);
   const { gpuList, isGPUInfoLoaded } = useGPUInfo(gpuIds, 5000);
   const { cpuInfo, isCPUInfoLoaded } = useCPUInfo(5000);
   const totalSteps = getTotalSteps(job);
@@ -126,7 +153,10 @@ export default function JobOverview({ job }: JobOverviewProps) {
               <Cpu className="w-5 h-5 text-purple-600 dark:text-purple-400" />
               <div>
                 <p className="text-xs text-gray-400">Assigned GPUs</p>
-                <p className="text-sm font-medium text-gray-200">GPUs: {job.gpu_ids}</p>
+                <p className="text-sm font-medium text-gray-200">
+                  GPUs: {job.gpu_ids}
+                  {companion && ` + ${companion.gpu} (${companion.role.toLowerCase()})`}
+                </p>
               </div>
             </div>
 
@@ -163,7 +193,15 @@ export default function JobOverview({ job }: JobOverviewProps) {
       {/* GPU Widget Panel */}
       <div className="md:col-span-1">
         <div>{isCPUInfoLoaded && cpuInfo && <CPUWidget cpu={cpuInfo} />}</div>
-        <div className="mt-4">{isGPUInfoLoaded && gpuList.length > 0 && <GPUWidget gpu={gpuList[0]} />}</div>
+        {isGPUInfoLoaded &&
+          gpuList.map(gpu => (
+            <div key={gpu.index} className="mt-4">
+              <GPUWidget
+                gpu={gpu}
+                role={companion ? (gpu.index === companion.gpu ? companion.role : 'Training') : undefined}
+              />
+            </div>
+          ))}
         {jobType === 'train' && (
           <div className="mt-4">
             <FilesWidget jobID={job.id} jobName={job.name} />
