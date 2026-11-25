@@ -16,7 +16,7 @@ import AutoCaptionButton from '@/components/AutoCaptionButton';
 import { openCaptionDatasetModal } from '@/components/CaptionDatasetModal';
 import DatasetActionBar from '@/components/DatasetActionBar';
 import CaptionMonitor from '@/components/CaptionMonitor';
-import { CreatableSelectInput } from '@/components/formInputs';
+import CaptionExtSelect from '@/components/CaptionExtSelect';
 
 export default function DatasetPage({ params }: { params: Promise<{ datasetName: string }> }) {
   const [imgList, setImgList] = useState<{ img_path: string }[]>([]);
@@ -32,8 +32,33 @@ export default function DatasetPage({ params }: { params: Promise<{ datasetName:
   const [captionBarHeight, setCaptionBarHeight] = useState(0);
   const scrollParentCallback = useCallback((el: HTMLDivElement | null) => setScrollParent(el), []);
   const isRefreshingRef = useRef(false);
+  // Bumped to rescan the dataset for caption variants (img.txt, img.h3.txt, ...).
+  const [captionExtScanKey, setCaptionExtScanKey] = useState(0);
+
+  // Remember the chosen caption variant per dataset (per-browser convenience only).
+  const captionExtStorageKey = `aitk.captionExt.${datasetName}`;
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(captionExtStorageKey);
+      if (saved) setCaptionExt(saved);
+    } catch {}
+  }, [captionExtStorageKey]);
+  const setCaptionExtPersisted = (value: string) => {
+    setCaptionExt(value);
+    try {
+      if (value) localStorage.setItem(captionExtStorageKey, value);
+    } catch {}
+  };
+
+  // Rescan when an auto-caption job finishes so new variants show up.
+  const wasAutoCaptioning = useRef(false);
+  useEffect(() => {
+    if (wasAutoCaptioning.current && !isAutoCaptioning) setCaptionExtScanKey(k => k + 1);
+    wasAutoCaptioning.current = isAutoCaptioning;
+  }, [isAutoCaptioning]);
 
   const refreshImageList = (dbName: string) => {
+    setCaptionExtScanKey(k => k + 1);
     // Only allow one listImages request in flight at a time.
     if (isRefreshingRef.current) return;
     isRefreshingRef.current = true;
@@ -146,16 +171,18 @@ export default function DatasetPage({ params }: { params: Promise<{ datasetName:
         <div className="flex-1"></div>
         <div className="flex-shrink-0 flex items-center gap-1 sm:gap-2">
           <div className="flex items-center gap-1">
-            <label className="text-xs text-gray-400 hidden sm:inline whitespace-nowrap">Caption ext</label>
-            <CreatableSelectInput
-              className="w-44"
+            <label
+              className="text-xs text-gray-400 hidden sm:inline whitespace-nowrap"
+              title="Which caption variant to show and edit, e.g. txt = img.txt, h3.txt = img.h3.txt"
+            >
+              Captions
+            </label>
+            <CaptionExtSelect
+              className="w-56"
+              datasetName={datasetName}
               value={captionExt}
-              onChange={value => setCaptionExt(value)}
-              options={[
-                { value: 'txt', label: 'txt' },
-                { value: 'json', label: 'json' },
-                { value: 'caption', label: 'caption' },
-              ]}
+              onChange={setCaptionExtPersisted}
+              refreshToken={captionExtScanKey}
             />
           </div>
           <AutoCaptionButton

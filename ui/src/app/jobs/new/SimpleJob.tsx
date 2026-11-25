@@ -24,6 +24,7 @@ import {
   AdvancedFold,
 } from '@/components/formInputs';
 import Card from '@/components/Card';
+import CaptionExtSelect from '@/components/CaptionExtSelect';
 import IdentityIsolationPanel from '@/components/IdentityIsolationPanel';
 import { X, Copy, Wand2, SquareDashed, Info } from 'lucide-react';
 import { openDoc } from '@/components/DocModal';
@@ -3035,16 +3036,12 @@ export default function SimpleJob({
                         min={0}
                         required
                       />
-                      <CreatableSelectInput
+                      <CaptionExtSelect
                         label="Caption Extension"
                         className="pt-2"
+                        folderPath={dataset.folder_path ?? dataset.dataset_path ?? ''}
                         value={dataset.caption_ext || 'txt'}
                         onChange={value => setJobConfig(value, `config.process[0].datasets[${i}].caption_ext`)}
-                        options={[
-                          { value: 'txt', label: 'txt' },
-                          { value: 'json', label: 'json' },
-                          { value: 'caption', label: 'caption' },
-                        ]}
                       />
 
                       {modelArch?.additionalSections?.includes('datasets.num_frames') && !dataset.auto_frame_count && (

@@ -377,6 +377,11 @@ export const CreatableSelectInput = (props: CreatableSelectInputProps) => {
 
   const [isCustom, setIsCustom] = React.useState(!isInOptions && !!value);
   const customInputRef = React.useRef<HTMLInputElement>(null);
+  // Options may load after mount (e.g. scanned from disk); switch out of custom mode
+  // once the current value shows up, unless the user is typing in the custom box.
+  React.useEffect(() => {
+    if (isCustom && isInOptions && document.activeElement !== customInputRef.current) setIsCustom(false);
+  }, [isInOptions]);
 
   // Build select options with "Custom" at the top
   const customOption: SelectOption = { value: CUSTOM_SELECT_VALUE, label: 'Custom' };
