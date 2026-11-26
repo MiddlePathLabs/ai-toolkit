@@ -87,6 +87,10 @@ class _EndpointUnavailable(RuntimeError):
     """Endpoint-wide failure: do not repeat it for every input file."""
 
 
+class CaptionTruncatedError(ValueError):
+    """The endpoint stopped at max_new_tokens (finish_reason == "length")."""
+
+
 class OpenAICaptionConfig(CaptionConfig):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -251,7 +255,10 @@ class OpenAICaptioner(BaseCaptioner):
     # ---- request / response ---------------------------------------------
 
     @staticmethod
-    def parse_response(data: dict) -> str:
+    def parse_response(data: dict, raise_on_length: bool = False) -> str:
+        """``raise_on_length`` turns a caption cut off by max_new_tokens into a
+        CaptionTruncatedError instead of a warning (callers that write captions
+        unattended, like training-time recaption, must not keep a partial one)."""
         choices = data.get("choices") or []
         if not choices:
             raise ValueError(f"response has no choices: {str(data)[:300]}")
@@ -266,6 +273,11 @@ class OpenAICaptioner(BaseCaptioner):
                 f"empty caption (finish_reason={reason}); a reasoning model may have used up max_new_tokens"
             )
         if choices[0].get("finish_reason") == "length":
+            if raise_on_length:
+                raise CaptionTruncatedError(
+                    "caption hit max_new_tokens and was cut off; raise max_new_tokens, or set "
+                    "reasoning_effort (none/low) so thinking doesn't use up the budget"
+                )
             print("[AITK] Warning: caption hit max_new_tokens and may be cut off.")
         return caption
 

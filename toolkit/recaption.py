@@ -94,15 +94,12 @@ def build_prompt(base_prompt: Optional[str], trigger: Optional[str], failed_capt
             "Refer to the main subject only as [trigger] (write that token literally, square "
             "brackets included) instead of naming or identifying who or what it is."
         )
+    # The first attempt sends no earlier caption: shown "the current caption, keep what's
+    # correct", models judged nearly all of it correct and echoed it back, so the stuck
+    # image got the same caption again. Later attempts list every earlier caption (the
+    # original included) so the model steers away from them.
     failed = [c.strip() for c in failed_captions if c and c.strip()]
-    if len(failed) == 1:
-        parts.append(
-            "This image's current training caption is:\n"
-            f"\"{failed[0]}\"\n"
-            "It does not match the image well enough. Write a new caption from what you actually "
-            "see, keeping anything in it that is correct."
-        )
-    elif failed:
+    if failed:
         listed = "\n".join(f"- \"{c}\"" for c in failed)
         parts.append(
             "These earlier captions for this image did not work for training:\n"
@@ -381,21 +378,29 @@ def find_spare_gpu(min_free_gb: float, world_size: int, max_util: float = 30.0) 
 # backends
 # ---------------------------------------------------------------------------------------
 
+# structured presets (e.g. H3's three fields) run ~300 tokens of caption; 512
+# left too little room once a model's thinking shares the same budget
+DEFAULT_MAX_NEW_TOKENS = 1024
+
+
 class ApiBackend:
     name = "api"
 
     def __init__(self, api_cfg: dict):
         kwargs = dict(api_cfg)
         kwargs.setdefault("model_name_or_path", kwargs.get("model", "") or "default")
-        kwargs.setdefault("max_new_tokens", 512)
+        kwargs.setdefault("max_new_tokens", DEFAULT_MAX_NEW_TOKENS)
         self.captioner = build_captioner("OpenAICaptioner", kwargs)
         with contextlib.redirect_stdout(io.StringIO()):
             self.captioner.load_model()
         self.describe = f"endpoint {self.captioner.chat_url}"
 
     def caption(self, path: str, prompt: str) -> str:
-        self.captioner.caption_config.caption_prompt = prompt
-        return self.captioner.get_caption_for_file(path)
+        cap = self.captioner
+        cap.caption_config.caption_prompt = prompt
+        # a cut-off caption is a failed request (retried later, original kept),
+        # never something to write into the dataset
+        return cap.parse_response(cap._post(cap.build_payload(path)), raise_on_length=True)
 
     def close(self):
         session = getattr(self.captioner, "session", None)
@@ -416,7 +421,7 @@ class GpuWorkerBackend:
                  request_timeout: float = 900.0):
         cfg = dict(gpu_cfg)
         uid = cfg.pop("captioner", "Qwen3VLCaptioner")
-        cfg.setdefault("max_new_tokens", 512)
+        cfg.setdefault("max_new_tokens", DEFAULT_MAX_NEW_TOKENS)
         cfg["device"] = "cuda"
         self.request_timeout = request_timeout
         self.describe = f"{uid} on GPU {gpu['index']}"
@@ -666,7 +671,9 @@ class RecaptionManager:
                 self._cutoff_logged = True
             return entry["status"] == "new"
 
-        failed = [h["caption"] for h in entry["history"] if h.get("caption")]
+        # first attempt: caption from the image alone (see build_prompt)
+        failed = ([h["caption"] for h in entry["history"] if h.get("caption")]
+                  if entry["attempts"] > 0 else [])
         trigger = getattr(file_item.dataset_config, "trigger_word", None)
         prompt = build_prompt(self.base_prompt, trigger, failed)
         entry["status"] = "pending"

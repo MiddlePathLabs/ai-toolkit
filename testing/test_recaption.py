@@ -110,8 +110,10 @@ def test_watcher_reports_newly_stuck_and_reset_forgets_item():
 # ---- prompt / caption text -------------------------------------------------------------------
 
 def test_prompt_mentions_trigger_and_failed_captions():
+    p0 = rc.build_prompt("Describe.", "ohwx", [])
+    assert "[trigger]" in p0 and "earlier captions" not in p0 and p0.endswith("Output only the caption.")
     p1 = rc.build_prompt(None, "ohwx", ["old one"])
-    assert "[trigger]" in p1 and "old one" in p1 and "current training caption" in p1
+    assert "[trigger]" in p1 and "old one" in p1 and "Do not reuse" in p1
     p2 = rc.build_prompt("Describe.", None, ["a", "b"])
     assert p2.startswith("Describe.") and "[trigger]" not in p2 and "Do not reuse" in p2
 
@@ -216,7 +218,8 @@ def test_flow_recaption_retry_then_give_up_keeping_best(tmp_path):
         assert entry["status"] == "applied" and entry["attempts"] == 1
         assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "[trigger] in a red room"
         assert path not in w._confirmed_stuck and item.loss_multiplier == 1.0
-        assert "wrong caption" in backend.prompts[0] and "[trigger]" in backend.prompts[0]
+        # first attempt captions from the image alone; the original isn't shown
+        assert "wrong caption" not in backend.prompts[0] and "[trigger]" in backend.prompts[0]
 
         _mark_stuck(w, path, 0.3)  # attempt 1 fit better than the original
         mgr.on_window(200, w, items)
@@ -224,6 +227,7 @@ def test_flow_recaption_retry_then_give_up_keeping_best(tmp_path):
         mgr.poll(w, items)
         assert mgr.items[path]["attempts"] == 2
         assert "Do not reuse" in backend.prompts[1] and "in a red room" in backend.prompts[1]
+        assert "wrong caption" in backend.prompts[1]  # the original is listed from attempt 2 on
 
         _mark_stuck(w, path, 0.6)
         mgr.on_window(300, w, items)
@@ -420,6 +424,8 @@ def test_peer_sync_resets_recaptioned_items(tmp_path):
 class _Server:
     def __init__(self):
         self.prompts = []
+        self.bodies = []
+        self.finish_reason = "stop"
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -429,8 +435,9 @@ class _Server:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 outer.prompts.append(body["messages"][-1]["content"][0]["text"])
+                outer.bodies.append(body)
                 out = {"choices": [{"message": {"content": "[trigger] standing in a red room"},
-                                    "finish_reason": "stop"}]}
+                                    "finish_reason": outer.finish_reason}]}
                 data = json.dumps(out).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -457,8 +464,47 @@ def test_api_backend_sends_prompt(server, tmp_path):
         assert backend.caption(path, "PROMPT-1") == "[trigger] standing in a red room"
         assert backend.caption(path, "PROMPT-2")
         assert server.prompts == ["PROMPT-1", "PROMPT-2"]
+        assert server.bodies[0]["max_tokens"] == rc.DEFAULT_MAX_NEW_TOKENS == 1024
     finally:
         backend.close()
+
+
+def test_api_backend_rejects_cut_off_caption(server, tmp_path):
+    from extensions_built_in.captioner.OpenAICaptioner import CaptionTruncatedError
+    server.finish_reason = "length"
+    path = _image(tmp_path)
+    backend = rc.ApiBackend({"api_base_url": server.url, "model_name_or_path": "m", "max_new_tokens": 64})
+    try:
+        with pytest.raises(CaptionTruncatedError, match="max_new_tokens"):
+            backend.caption(path, "PROMPT")
+        assert server.bodies[0]["max_tokens"] == 64  # an explicit setting still wins
+    finally:
+        backend.close()
+
+
+def test_cut_off_caption_is_not_written(tmp_path):
+    from extensions_built_in.captioner.OpenAICaptioner import CaptionTruncatedError
+
+    class Truncating(_FakeBackend):
+        def caption(self, path, prompt):
+            self.prompts.append(prompt)
+            raise CaptionTruncatedError("caption hit max_new_tokens and was cut off")
+
+    path = _image(tmp_path, caption="wrong caption")
+    items = {path: [_item(path)]}
+    mgr = _manager(tmp_path, Truncating([]))
+    w = PerImageAdaptiveLR(log_fn=lambda *_: None)
+    try:
+        _mark_stuck(w, path, 0.9)
+        mgr.on_window(100, w, items)
+        _wait_results(mgr)
+        mgr.poll(w, items)
+        entry = mgr.items[path]
+        assert entry["status"] == "error" and entry["attempts"] == 0
+        assert entry["request_failures"] == 1
+        assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "wrong caption"
+    finally:
+        mgr.close()
 
 
 def test_gpu_worker_process_protocol(server, tmp_path):
