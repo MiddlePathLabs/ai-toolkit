@@ -22,6 +22,13 @@ Config (under `caption:`):
   request_timeout  seconds per request, default 300
   max_retries      retries on transport/body-read errors, 408/429/5xx, default 3
   extra_body       dict merged into the request body (top_k, chat_template_kwargs, ...)
+  analyze_first    look-then-write: first ask the model to examine the file attribute by
+                   attribute (orientation, camera height, light, colors, small details) with
+                   evidence, then write the caption with those findings as facts. More
+                   accurate, ~2 requests and several times slower per file. Default off.
+  analysis_prompt  override DEFAULT_ANALYSIS_PROMPT for step 1
+  analysis_reasoning_effort  thinking for step 1, default "low"
+  analysis_max_new_tokens    step 1 output tokens before thinking budget, default 1536
 Requests use daemon workers so stopping never waits for an in-flight HTTP timeout.
 Completed captions are saved before stopping; unfinished requests are abandoned.
 Exhausted connection/timeout retries or HTTP 401/403/404 abort the job instead of
@@ -51,6 +58,36 @@ REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high")
 # Default thinking budget per effort. Sent as thinking_budget_tokens (llama.cpp caps the
 # reasoning at it); servers that do not know the field ignore it and use reasoning_effort.
 THINKING_BUDGETS = {"minimal": 256, "low": 1024, "medium": 4096, "high": 16384}
+
+# Look-then-write mode (analyze_first). Asked for a polished caption, vision models
+# fall back on stock phrasing ("eye-level frontal portrait, soft even light") even
+# when the image shows a three-quarter turn and side light; asked to examine each
+# attribute with evidence, the same model gets them right. So step 1 records what
+# is actually visible, and step 2 writes the caption from the image with those
+# findings as facts it must agree with.
+DEFAULT_ANALYSIS_PROMPT = """Analyze this image with strict visual accuracy. Prioritize observable evidence over conventional photographic descriptions. Evaluate each attribute independently, and skip any that do not apply:
+
+* Framing and camera: shot size, and camera elevation (above, below, or at the subject's eye level). Treat elevation separately from where the subject faces.
+* Subject orientation: for each main person, whether the head and body are frontal, three-quarter, or profile, and which way they turn. Examine facial asymmetry, nose direction, and how much of each cheek is visible. For objects or scenes, which way the main elements face.
+* Pose and expression: posture, hands, gaze direction, mouth open or closed.
+* Lighting direction: which regions are lit and which are in shadow.
+* Lighting quality: hard or diffuse, based on how sharp the shadow edges are.
+* Lighting color temperature: warm, neutral, or cool.
+* Colors: the actual color of hair, clothing and key objects, separating the underlying color from highlights or color casts caused by the light.
+* Small details: marks on the skin, jewelry, text, and small objects, with their precise location, only when clearly visible.
+
+For each attribute give your observation, the visual evidence for it, and a confidence level (high, moderate, low). Do not invent details or default to generic photographic terminology. Mark uncertain observations as uncertain."""
+
+ANALYSIS_NOTES_TEMPLATE = (
+    "Before writing, a careful visual analysis of this exact {media} was done. Its findings:\n"
+    "<analysis>\n{analysis}\n</analysis>\n"
+    "Your caption must agree with every high-confidence finding above, such as which way the "
+    "subject faces, camera elevation, where the light comes from and its quality and color, the "
+    "colors of hair and clothing, and the location of small details. Do not fall back on stock "
+    "phrases such as \"frontal\", \"eye level\" or \"soft, even lighting\" unless the analysis "
+    "supports them. Treat findings marked uncertain or low confidence as optional, and do not "
+    "mention the analysis itself. Describe everything else from the {media} directly."
+)
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 
 
@@ -116,6 +153,18 @@ class OpenAICaptionConfig(CaptionConfig):
         self.extra_body = kwargs.get("extra_body", None) or {}
         if not isinstance(self.extra_body, dict):
             raise ValueError("extra_body must be a mapping")
+        # look-then-write: an analysis request per file before the caption request
+        self.analyze_first = bool(kwargs.get("analyze_first", False))
+        self.analysis_prompt = kwargs.get("analysis_prompt", None) or DEFAULT_ANALYSIS_PROMPT
+        # thinking helps the looking step (it caught camera height and hair color that
+        # a no-thinking pass missed); the writing step uses reasoning_effort as usual
+        a_effort = str(kwargs.get("analysis_reasoning_effort", None) or "low").strip().lower()
+        if a_effort in ("off", "disabled", "false"):
+            a_effort = "none"
+        if a_effort not in REASONING_EFFORTS:
+            raise ValueError(f"analysis_reasoning_effort must be one of {REASONING_EFFORTS}, got {a_effort!r}")
+        self.analysis_reasoning_effort = a_effort
+        self.analysis_max_new_tokens = int(kwargs.get("analysis_max_new_tokens", None) or 1536)
 
 
 class OpenAICaptioner(BaseCaptioner):
@@ -197,10 +246,12 @@ class OpenAICaptioner(BaseCaptioner):
             raise ValueError(f"could not read any frames from {file_path}")
         return [self._resize(f) for f in frames]
 
-    def build_messages(self, file_path: str) -> list:
+    def build_messages(self, file_path: str, prompt: Optional[str] = None) -> list:
+        """``prompt`` replaces the configured caption prompt (used for the analysis step)."""
         cc = self.caption_config
         ext = self._ext(file_path)
-        prompt = self.resolve_prompt(cc.caption_prompt, file_path) or ""
+        if prompt is None:
+            prompt = self.resolve_prompt(cc.caption_prompt, file_path) or ""
         content = []
         if ext in IMAGE_EXTENSIONS:
             images = [self._resize(Image.open(file_path).convert("RGB"))]
@@ -221,32 +272,40 @@ class OpenAICaptioner(BaseCaptioner):
         messages.append({"role": "user", "content": content})
         return messages
 
-    def build_payload(self, file_path: str) -> dict:
+    def build_payload(self, file_path: str, prompt: Optional[str] = None, *,
+                      reasoning_effort: Optional[str] = None,
+                      max_new_tokens: Optional[int] = None) -> dict:
+        """``prompt`` / ``reasoning_effort`` / ``max_new_tokens`` override the caption
+        config for one request (the analysis step of analyze_first uses them)."""
         cc = self.caption_config
+        max_new = int(max_new_tokens if max_new_tokens is not None else cc.max_new_tokens)
         payload = {
             "model": cc.model_name_or_path,
-            "messages": self.build_messages(file_path),
-            "max_tokens": int(cc.max_new_tokens),
+            "messages": self.build_messages(file_path, prompt),
+            "max_tokens": max_new,
             "stream": False,
         }
         if cc.temperature is not None:
             payload["temperature"] = cc.temperature
-        self.apply_reasoning(payload)
+        self.apply_reasoning(payload, effort=reasoning_effort, max_new_tokens=max_new)
         payload.update(cc.extra_body)
         return payload
 
-    def apply_reasoning(self, payload: dict) -> None:
+    def apply_reasoning(self, payload: dict, effort: Optional[str] = None,
+                        max_new_tokens: Optional[int] = None) -> None:
         """Thinking control. Left untouched (server default) unless reasoning_effort is set."""
         cc = self.caption_config
-        effort = cc.reasoning_effort
+        if effort is None:
+            effort = cc.reasoning_effort
         if effort is None:
             return
         payload["reasoning_effort"] = effort
         if effort == "none":
             return
         budget = cc.thinking_budget or THINKING_BUDGETS[effort]
+        max_new = int(max_new_tokens if max_new_tokens is not None else cc.max_new_tokens)
         # max_tokens counts reasoning too; reserve the budget on top of the caption length.
-        payload["max_tokens"] = int(cc.max_new_tokens) + budget
+        payload["max_tokens"] = max_new + budget
         # The OpenAI API rejects unknown fields; everything else (llama.cpp, vLLM, Ollama,
         # LM Studio) ignores ones it does not support.
         if "api.openai.com" not in self.chat_url:
@@ -311,8 +370,32 @@ class OpenAICaptioner(BaseCaptioner):
             )
         raise RuntimeError(f"request failed after {cc.max_retries + 1} attempts: {last_error}")
 
-    def get_caption_for_file(self, file_path: str) -> Optional[str]:
-        return self.parse_response(self._post(self.build_payload(file_path)))
+    def analyze_file(self, file_path: str) -> str:
+        """Step 1 of analyze_first: attribute-by-attribute findings with evidence."""
+        cc = self.caption_config
+        payload = self.build_payload(file_path, cc.analysis_prompt,
+                                     reasoning_effort=cc.analysis_reasoning_effort,
+                                     max_new_tokens=cc.analysis_max_new_tokens)
+        return self.parse_response(self._post(payload), raise_on_length=True)
+
+    def caption_prompt_with_analysis(self, file_path: str, analysis: str) -> str:
+        media = "video" if self._ext(file_path) in VIDEO_EXTENSIONS else "image"
+        base = (self.resolve_prompt(self.caption_config.caption_prompt, file_path) or "").rstrip()
+        notes = ANALYSIS_NOTES_TEMPLATE.format(media=media, analysis=analysis.strip())
+        return f"{base}\n\n{notes}\n\nFollow the output format and rules given above.".lstrip()
+
+    def get_caption_for_file(self, file_path: str, raise_on_length: bool = False) -> Optional[str]:
+        prompt = None
+        if self.caption_config.analyze_first:
+            try:
+                prompt = self.caption_prompt_with_analysis(file_path, self.analyze_file(file_path))
+            except ValueError as e:
+                # a cut-off or empty analysis must not block the caption; write it
+                # the ordinary single-step way instead
+                print(f"[AITK] analysis failed for {os.path.basename(file_path)} ({e}); "
+                      "captioning it without the analysis step")
+        return self.parse_response(self._post(self.build_payload(file_path, prompt)),
+                                   raise_on_length=raise_on_length)
 
     def run_caption_loop(self):
         import tqdm as tqdm_mod

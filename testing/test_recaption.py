@@ -725,3 +725,15 @@ def test_invalid_json_caption_entry_uses_sidecar(tmp_path, entry):
 def test_invalid_resource_limits_are_rejected(kwargs):
     with pytest.raises(ValueError):
         RecaptionConfig(**kwargs)
+
+
+def test_api_backend_analyze_first_runs_two_requests(server, tmp_path):
+    path = _image(tmp_path)
+    backend = rc.ApiBackend({"api_base_url": server.url, "model_name_or_path": "m", "analyze_first": True})
+    try:
+        assert backend.caption(path, "PROMPT-1") == "[trigger] standing in a red room"
+        assert len(server.bodies) == 2
+        assert "strict visual accuracy" in server.prompts[0]
+        assert server.prompts[1].startswith("PROMPT-1") and "<analysis>" in server.prompts[1]
+    finally:
+        backend.close()

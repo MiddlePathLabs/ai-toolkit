@@ -1242,6 +1242,18 @@ export default function SimpleJob({
                       }
                       placeholder="model the server expects"
                     />
+                    <Checkbox
+                      label="Analyze Before Recaptioning (API, more accurate, slower)"
+                      className="pt-2"
+                      checked={!!jobConfig.config.process[0].train.per_image_adaptive_lr_recaption?.api?.analyze_first}
+                      docKey={'train.per_image_adaptive_lr_recaption.api.analyze_first'}
+                      onChange={value =>
+                        setJobConfig(
+                          value || undefined,
+                          'config.process[0].train.per_image_adaptive_lr_recaption.api.analyze_first',
+                        )
+                      }
+                    />
                     <TextInput
                       label="Spare-GPU Captioner Model"
                       className="pt-2"

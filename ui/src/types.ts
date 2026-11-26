@@ -205,6 +205,9 @@ export interface RecaptionConfig {
     max_new_tokens?: number;
     temperature?: number;
     system_prompt?: string;
+    reasoning_effort?: 'none' | 'minimal' | 'low' | 'medium' | 'high';
+    analyze_first?: boolean;
+    analysis_reasoning_effort?: 'none' | 'minimal' | 'low' | 'medium' | 'high';
     [key: string]: any;
   };
   gpu?: {
@@ -630,6 +633,11 @@ export interface CaptionProcessConfig {
     request_timeout?: number;
     max_retries?: number;
     extra_body?: { [key: string]: any };
+    // look-then-write: analysis request first, then the caption from its findings
+    analyze_first?: boolean;
+    analysis_prompt?: string;
+    analysis_reasoning_effort?: 'none' | 'minimal' | 'low' | 'medium' | 'high';
+    analysis_max_new_tokens?: number;
   };
 }
 

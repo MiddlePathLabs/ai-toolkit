@@ -422,6 +422,30 @@ const CaptionSimpleJob: React.FC<Props> = ({ jobConfig, setJobConfig, gpuIDs, se
                   />
                 </div>
               )}
+              <div className="mt-4">
+                <Checkbox
+                  label="Analyze Before Captioning (more accurate, slower)"
+                  docKey="config.process[0].caption.analyze_first"
+                  checked={!!caption.analyze_first}
+                  onChange={value => setJobConfig(value || undefined, 'config.process[0].caption.analyze_first')}
+                />
+              </div>
+              {caption.analyze_first && (
+                <div className="mt-4">
+                  <SelectInput
+                    label="Analysis Thinking Effort"
+                    docKey="config.process[0].caption.analysis_reasoning_effort"
+                    value={caption.analysis_reasoning_effort || 'low'}
+                    onChange={value =>
+                      setJobConfig(
+                        value === 'low' ? undefined : value,
+                        'config.process[0].caption.analysis_reasoning_effort',
+                      )
+                    }
+                    options={reasoningEffortOptions.filter(o => o.value !== 'default')}
+                  />
+                </div>
+              )}
             </>
           )}
           {additionalSections.includes('caption.video_fps') && (

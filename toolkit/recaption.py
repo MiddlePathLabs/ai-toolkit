@@ -405,8 +405,9 @@ class ApiBackend:
         cap = self.captioner
         cap.caption_config.caption_prompt = prompt
         # a cut-off caption is a failed request (retried later, original kept),
-        # never something to write into the dataset
-        return cap.parse_response(cap._post(cap.build_payload(path)), raise_on_length=True)
+        # never something to write into the dataset. api.analyze_first runs the
+        # look-then-write mode inside the captioner.
+        return cap.get_caption_for_file(path, raise_on_length=True)
 
     def close(self):
         session = getattr(self.captioner, "session", None)

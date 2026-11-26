@@ -339,3 +339,62 @@ def test_only_files_limits_and_forces_recaption(tmp_path):
     cap = _make(tmp_path, "http://127.0.0.1:1/v1", only_files=[str(outside)])
     with pytest.raises(ValueError, match="requested files"):
         cap.find_files()
+
+
+# ---- analyze_first (look-then-write) ---------------------------------------------------------
+
+def _png(tmp_path, name="a.png"):
+    path = tmp_path / name
+    Image.new("RGB", (32, 32), (200, 10, 10)).save(path)
+    return str(path)
+
+
+def _prompt_text(body):
+    return next(p["text"] for p in body["messages"][-1]["content"] if p["type"] == "text")
+
+
+def test_analyze_first_off_by_default_makes_one_request(tmp_path, server):
+    cap = _make(tmp_path, server.url, caption_prompt="Describe.")
+    cap.load_model()
+    assert cap.get_caption_for_file(_png(tmp_path)) == "caption with 1 image(s)"
+    assert len(server.requests) == 1
+
+
+def test_analyze_first_sends_analysis_then_caption_with_findings(tmp_path, server):
+    cap = _make(tmp_path, server.url, caption_prompt="Describe.", analyze_first=True,
+                reasoning_effort="none")
+    cap.load_model()
+    assert cap.get_caption_for_file(_png(tmp_path)) == "caption with 1 image(s)"
+    assert len(server.requests) == 2
+    look, write = (r["body"] for r in server.requests)
+    # step 1: the analysis prompt, its own thinking and token budget
+    assert "strict visual accuracy" in _prompt_text(look)
+    assert look["reasoning_effort"] == "low"
+    assert look["max_tokens"] == 1536 + 1024
+    # step 2: the caption prompt plus step 1's findings (think block already stripped)
+    text = _prompt_text(write)
+    assert text.startswith("Describe.")
+    assert "<analysis>\ncaption with 1 image(s)\n</analysis>" in text
+    assert "<think>" not in text and "this exact image" in text
+    assert write["reasoning_effort"] == "none" and write["max_tokens"] == 257
+
+
+def test_analyze_first_falls_back_when_analysis_fails(tmp_path, capsys):
+    cap = _make(tmp_path, "http://127.0.0.1:9", caption_prompt="Describe.", analyze_first=True)
+    replies = [
+        {"choices": [{"message": {"content": "partial notes"}, "finish_reason": "length"}]},
+        {"choices": [{"message": {"content": "plain caption"}, "finish_reason": "stop"}]},
+    ]
+    sent = []
+    cap._post = lambda payload: sent.append(payload) or replies.pop(0)
+    assert cap.get_caption_for_file(_png(tmp_path)) == "plain caption"
+    assert "<analysis>" not in _prompt_text(sent[1])
+    assert "captioning it without the analysis step" in capsys.readouterr().out
+
+
+def test_analyze_first_config_validation():
+    from extensions_built_in.captioner.OpenAICaptioner import OpenAICaptionConfig
+    cc = OpenAICaptionConfig(model_name_or_path="m", extensions=["png"], path_to_caption=".", analyze_first=True, analysis_reasoning_effort="off")
+    assert cc.analyze_first and cc.analysis_reasoning_effort == "none"
+    with pytest.raises(ValueError):
+        OpenAICaptionConfig(model_name_or_path="m", extensions=["png"], path_to_caption=".", analysis_reasoning_effort="huge")

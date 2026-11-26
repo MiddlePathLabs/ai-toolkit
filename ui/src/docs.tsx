@@ -303,9 +303,24 @@ const docs: { [key: string]: ConfigDoc } = {
         Caption dialog offers for the model you are training: the MiniMax Image preset for MiniMax-H3 models, the
         General (image) prompt for everything else. Anything you type here replaces that preset. Text is always added
         after it: if the dataset has a
-        trigger word, an instruction to call the subject <code>[trigger]</code>; the current caption (first attempt)
-        or the captions that already failed (later attempts), with a request for a better one; and &quot;Output only
-        the caption.&quot; Those parts drive the retry loop and can&apos;t be turned off.
+        trigger word, an instruction to call the subject <code>[trigger]</code>; from the second attempt on, the
+        captions that already failed (your original included) with a request not to reuse their wording; and
+        &quot;Output only the caption.&quot; The first attempt deliberately leaves your caption out: shown it, models
+        copied it back nearly word for word. Those parts drive the retry loop and can&apos;t be turned off.
+      </>
+    ),
+  },
+  'train.per_image_adaptive_lr_recaption.api.analyze_first': {
+    title: 'Analyze Before Recaptioning',
+    description: (
+      <>
+        Each recaption makes two requests to the API endpoint: one that examines the image attribute by attribute
+        (camera height, which way the subject faces, light direction and quality, actual colors, small details), and
+        one that writes the caption with those findings as facts it must agree with. In testing this fixed a turned
+        head and side light that every plain caption described as &quot;frontal, soft even light&quot;. It takes about
+        30–40 s per image instead of a few seconds, which suits recaption: it runs in the background on stuck images
+        only. Same option as Analyze Before Captioning on the Captioning page. Applies to the API endpoint, not the
+        spare-GPU captioner.
       </>
     ),
   },
@@ -1477,6 +1492,35 @@ const docs: { [key: string]: ConfigDoc } = {
         <code>extra_body</code> override these.
       </>
     ),
+  },
+  'config.process[0].caption.analyze_first': {
+    title: 'Analyze Before Captioning',
+    summary: 'Look at the image first, then write the caption from what was found.',
+    description: (
+      <>
+        Asked straight for a polished caption, vision models tend to fall back on stock phrasing such as &quot;eye-level
+        frontal portrait, soft even light&quot;, even when the image shows a turned head or side light. Asked to examine
+        each attribute with evidence, the same model usually gets them right.
+        <br />
+        <br />
+        With this on, each file takes two requests. The first asks the model to examine the image attribute by
+        attribute: camera height, which way the subject faces, pose, light direction, quality and color, the actual
+        colors of hair and clothing, and small details such as marks, jewelry and text. The second writes the caption
+        with the caption prompt as usual, plus those findings as facts it must agree with. The first request uses{' '}
+        <b>Analysis Thinking Effort</b>; the second uses Thinking Effort.
+        <br />
+        <br />
+        Expect roughly 5–10× the time per file (about 30–40 s with Low analysis thinking on a local model). If the
+        analysis fails or runs out of tokens, that file is captioned the ordinary way and the log says so. Training-time
+        recaption has the same option.
+      </>
+    ),
+  },
+  'config.process[0].caption.analysis_reasoning_effort': {
+    title: 'Analysis Thinking Effort',
+    summary: 'Thinking for the analysis step only.',
+    description:
+      'Low (default) is what got camera height and hair color right in testing where Off missed them. Higher levels are slower and were not tested. The caption-writing step keeps using Thinking Effort; Off is fine there.',
   },
   'config.process[0].caption.thinking_budget': {
     title: 'Thinking Budget',
