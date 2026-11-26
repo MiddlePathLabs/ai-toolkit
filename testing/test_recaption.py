@@ -465,6 +465,7 @@ def test_api_backend_sends_prompt(server, tmp_path):
         assert backend.caption(path, "PROMPT-2")
         assert server.prompts == ["PROMPT-1", "PROMPT-2"]
         assert server.bodies[0]["max_tokens"] == rc.DEFAULT_MAX_NEW_TOKENS == 1024
+        assert backend.captioner.caption_config.max_res == rc.DEFAULT_API_MAX_RES == 1024
     finally:
         backend.close()
 

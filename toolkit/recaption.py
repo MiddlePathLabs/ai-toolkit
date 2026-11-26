@@ -381,6 +381,11 @@ def find_spare_gpu(min_free_gb: float, world_size: int, max_util: float = 30.0) 
 # structured presets (e.g. H3's three fields) run ~300 tokens of caption; 512
 # left too little room once a model's thinking shares the same budget
 DEFAULT_MAX_NEW_TOKENS = 1024
+# image size for the endpoint (area cap, max_res x max_res pixels). The captioner's
+# 512 default threw away ~3/4 of the pixels; at 1024 small text and jewelry stay
+# readable for ~700 more image tokens. The spare-GPU captioner keeps its own default
+# (bigger images cost VRAM on a shared card).
+DEFAULT_API_MAX_RES = 1024
 
 
 class ApiBackend:
@@ -390,6 +395,7 @@ class ApiBackend:
         kwargs = dict(api_cfg)
         kwargs.setdefault("model_name_or_path", kwargs.get("model", "") or "default")
         kwargs.setdefault("max_new_tokens", DEFAULT_MAX_NEW_TOKENS)
+        kwargs.setdefault("max_res", DEFAULT_API_MAX_RES)
         self.captioner = build_captioner("OpenAICaptioner", kwargs)
         with contextlib.redirect_stdout(io.StringIO()):
             self.captioner.load_model()
