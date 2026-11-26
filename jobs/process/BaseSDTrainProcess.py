@@ -4422,12 +4422,15 @@ class BaseSDTrainProcess(BaseTrainProcess):
             self.sample(0, is_first=True)
 
         # sample first
+        baseline_sample_s = None
         if self.train_config.skip_first_sample or self.train_config.disable_sampling:
             print_acc("Skipping first sample due to config setting")
         elif self.step_num <= 1 or self.train_config.force_first_sample:
             print_acc("Generating baseline samples before training")
+            _t0 = time.time()
             self.sample(self.step_num)
-        
+            baseline_sample_s = time.time() - _t0
+
         if self.accelerator.is_local_main_process:
             self.progress_bar = ToolkitProgressBar(
                 total=self.train_config.steps,
@@ -4436,6 +4439,21 @@ class BaseSDTrainProcess(BaseTrainProcess):
                 initial=self.step_num,
                 iterable=range(0, self.train_config.steps),
             )
+            # lets the bar show a wall-clock ETA that budgets for the
+            # sample/save rounds still ahead (their time is paused out of
+            # the step rate). The loop's events skip start_step; after the
+            # loop come two saves (numbered + final) and one sample round.
+            self.progress_bar.set_event_schedule(
+                sample_every=0 if self.train_config.disable_sampling else self.sample_config.sample_every,
+                sample_start_step=self.sample_config.sample_start_step,
+                save_every=self.save_config.save_every,
+                start_step=self.start_step,
+                last_loop_step=self.train_config.steps - 1,
+                final_samples=0 if self.train_config.disable_sampling else 1,
+                final_saves=2,
+            )
+            if baseline_sample_s is not None:
+                self.progress_bar.record_overhead('sample', baseline_sample_s)
             self.progress_bar.pause()
         else:
             self.progress_bar = None
@@ -4985,7 +5003,7 @@ class BaseSDTrainProcess(BaseTrainProcess):
                         self.accelerator
                         # print above the progress bar
                         if self.progress_bar is not None:
-                            self.progress_bar.pause()
+                            self.progress_bar.pause('save')
                         print_acc(f"\nSaving at step {self.step_num}")
                         self.save(self.step_num)
                         self.ensure_params_requires_grad()
@@ -4998,7 +5016,7 @@ class BaseSDTrainProcess(BaseTrainProcess):
                             
                     if is_sample_step:
                         if self.progress_bar is not None:
-                            self.progress_bar.pause()
+                            self.progress_bar.pause('sample')
                         flush()
                         # print above the progress bar
                         if self.train_config.free_u:
