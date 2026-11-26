@@ -13,8 +13,10 @@ const splitGpuIds = (value: string | null | undefined): string[] =>
     .map(part => part.trim())
     .filter(part => part !== '');
 
-/** The companion GPU a job config claims, or null when it has none. */
-export const companionGpuOf = (jobConfig: string | null | undefined): string | null => {
+/** The companion a job config claims ({ gpu, mode }), or null when it has none. */
+export const companionOf = (
+  jobConfig: string | null | undefined,
+): { gpu: string; mode: Exclude<CompanionMode, 'off'> } | null => {
   if (!jobConfig) return null;
   try {
     const parsed = JSON.parse(jobConfig);
@@ -23,11 +25,15 @@ export const companionGpuOf = (jobConfig: string | null | undefined): string | n
     const mode = `${companion.mode ?? 'off'}`.toLowerCase();
     if (mode === 'off' || !COMPANION_MODES.includes(mode as CompanionMode)) return null;
     const gpu = `${companion.gpu ?? ''}`.trim();
-    return gpu === '' ? null : gpu;
+    return gpu === '' ? null : { gpu, mode: mode as Exclude<CompanionMode, 'off'> };
   } catch {
     return null;
   }
 };
+
+/** The companion GPU a job config claims, or null when it has none. */
+export const companionGpuOf = (jobConfig: string | null | undefined): string | null =>
+  companionOf(jobConfig)?.gpu ?? null;
 
 /** Every GPU a job occupies while it runs: its own plus its companion's. */
 export const gpusUsedBy = (job: { gpu_ids: string; job_config: string }): Set<string> => {

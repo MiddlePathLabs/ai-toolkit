@@ -126,17 +126,26 @@ def gpu_total_mib(gpu: str) -> Optional[int]:
         return None
 
 
+def text_encoder_deferred(cache_text_embeddings: bool, train_text_encoder: bool) -> bool:
+    """True when the trainer skips loading the text encoder up front because
+    every embedding comes from the cache (BaseSDTrainProcess sets
+    sd.defer_text_encoder on exactly this condition). A trained text encoder
+    always loads, cached embeddings or not."""
+    return bool(cache_text_embeddings) and not bool(train_text_encoder)
+
+
 def check_companion_text_encoder_fit(cfg: CompanionConfig, arch: Optional[str],
                                      cache_text_embeddings: bool, train_text_encoder: bool,
                                      total_mib_fn: Callable[[str], Optional[int]] = gpu_total_mib) -> None:
     """Fail before the model loads when the companion would have to hold the
     text encoder and its GPU can't.
 
-    The companion copies the lead's train config. With cache_text_embeddings
-    off it loads the full text encoder next to the transformer, which on
+    The companion copies the lead's train config. Unless the text encoder is
+    deferred (cached embeddings, text encoder not trained) it loads the full
+    text encoder next to the transformer, which on
     MiniMax-H3 OOMs a 32 GB card minutes into startup. Unknown GPU memory
     (nvidia-smi missing) skips the check rather than blocking the run."""
-    if cfg is None or not cfg.enabled or cache_text_embeddings or train_text_encoder:
+    if cfg is None or not cfg.enabled or text_encoder_deferred(cache_text_embeddings, train_text_encoder):
         return
     base_arch = (arch or "").split(":")[0]
     need = TE_RESIDENT_MIN_MIB.get(base_arch)
@@ -145,12 +154,18 @@ def check_companion_text_encoder_fit(cfg: CompanionConfig, arch: Optional[str],
     total = total_mib_fn(cfg.gpu)
     if total is None or total >= need:
         return
+    if train_text_encoder:
+        why = "train.train_text_encoder is on, so"
+        fix = ("Turn off train.train_text_encoder and turn on Cache Text Embeddings "
+               "(train.cache_text_embeddings: true)")
+    else:
+        why = "train.cache_text_embeddings is off, so"
+        fix = ("Turn on Cache Text Embeddings (train.cache_text_embeddings: true) so the "
+               "companion reads cached embeddings instead")
     raise ValueError(
-        f"companion GPU {cfg.gpu} has {total / 1024:.0f} GiB, but with "
-        f"train.cache_text_embeddings off the companion must load the {base_arch} text "
-        f"encoder next to the transformer (~{need // 1024} GiB) and will run out of memory. "
-        f"Turn on Cache Text Embeddings (train.cache_text_embeddings: true) so the companion "
-        f"reads cached embeddings instead, or set companion.mode to 'off'."
+        f"companion GPU {cfg.gpu} has {total / 1024:.0f} GiB, but {why} the companion must "
+        f"load the {base_arch} text encoder next to the transformer (~{need // 1024} GiB) "
+        f"and will run out of memory. {fix}, or set companion.mode to 'off'."
     )
 
 

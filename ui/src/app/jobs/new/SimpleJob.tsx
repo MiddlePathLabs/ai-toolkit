@@ -64,6 +64,12 @@ function parseCsvList(value: string): string[] {
   return value.split(',').map(s => s.trim()).filter(Boolean);
 }
 
+// Auto recaption only rewrites photo datasets; keep in sync with
+// dataset_recaption_block_reason in toolkit/recaption.py.
+function isPhotoDataset(dataset: { do_audio?: boolean | null; num_frames?: number | null }): boolean {
+  return !dataset.do_audio && (dataset.num_frames ?? 1) <= 1;
+}
+
 
 export default function SimpleJob({
   jobConfig,
@@ -3085,13 +3091,9 @@ export default function SimpleJob({
                         />
                         {adaptiveLrEnabled && recaptionConfig?.enabled && (
                           <Checkbox
-                            label={
-                              dataset.do_audio || (dataset.num_frames ?? 1) > 1
-                                ? 'Auto Recaption (photo datasets only)'
-                                : 'Auto Recaption'
-                            }
-                            checked={dataset.auto_recaption !== false && !dataset.do_audio && (dataset.num_frames ?? 1) <= 1}
-                            disabled={!!dataset.do_audio || (dataset.num_frames ?? 1) > 1}
+                            label={isPhotoDataset(dataset) ? 'Auto Recaption' : 'Auto Recaption (photo datasets only)'}
+                            checked={dataset.auto_recaption !== false && isPhotoDataset(dataset)}
+                            disabled={!isPhotoDataset(dataset)}
                             onChange={value =>
                               setJobConfig(value ? undefined : false, `config.process[0].datasets[${i}].auto_recaption`)
                             }

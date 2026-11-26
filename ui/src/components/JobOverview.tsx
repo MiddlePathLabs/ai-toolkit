@@ -8,29 +8,24 @@ import { getTotalSteps } from '@/utils/jobs';
 import { Cpu, HardDrive, Info, Gauge } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import useJobLog from '@/hooks/useJobLog';
+import { companionOf, CompanionMode } from '../../cron/companionGpu';
 
 interface JobOverviewProps {
   job: Job;
 }
 
-const COMPANION_ROLE: Record<string, string> = {
+const COMPANION_ROLE: Record<Exclude<CompanionMode, 'off'>, string> = {
   helper: 'Helper',
   previews: 'Previews',
   helper_previews: 'Helper + Previews',
 };
 
-// Second-GPU companion (toolkit/companion.py): { mode, gpu } on process[0].
+// Second-GPU companion (toolkit/companion.py): companionOf owns the parsing;
+// only the widget label lives here.
 function getCompanion(jobConfig: string | null | undefined): { gpu: number; role: string } | null {
-  if (!jobConfig) return null;
-  try {
-    const companion = JSON.parse(jobConfig)?.config?.process?.[0]?.companion;
-    const mode = companion?.mode ?? 'off';
-    const gpu = parseInt(`${companion?.gpu ?? ''}`.trim());
-    if (mode === 'off' || !COMPANION_ROLE[mode] || Number.isNaN(gpu)) return null;
-    return { gpu, role: COMPANION_ROLE[mode] };
-  } catch {
-    return null;
-  }
+  const companion = companionOf(jobConfig);
+  const gpu = companion ? parseInt(companion.gpu) : NaN;
+  return companion && !Number.isNaN(gpu) ? { gpu, role: COMPANION_ROLE[companion.mode] } : null;
 }
 
 export default function JobOverview({ job }: JobOverviewProps) {
@@ -40,14 +35,13 @@ export default function JobOverview({ job }: JobOverviewProps) {
     }
     return job.gpu_ids.split(',').map(id => parseInt(id));
   }, [job.gpu_ids]);
-  const companion = useMemo(
-    () => (job.gpu_ids === 'mps' ? null : getCompanion(job.job_config)),
-    [job.gpu_ids, job.job_config],
-  );
-  const gpuIds = useMemo(
-    () => (companion && !mainGpuIds.includes(companion.gpu) ? [...mainGpuIds, companion.gpu] : mainGpuIds),
-    [mainGpuIds, companion],
-  );
+  const companion = useMemo(() => {
+    const found = job.gpu_ids === 'mps' ? null : getCompanion(job.job_config);
+    // a companion on one of the job's own GPUs is a misconfig the trainer
+    // rejects; label that card as training, not as the companion
+    return found && !mainGpuIds.includes(found.gpu) ? found : null;
+  }, [job.gpu_ids, job.job_config, mainGpuIds]);
+  const gpuIds = useMemo(() => (companion ? [...mainGpuIds, companion.gpu] : mainGpuIds), [mainGpuIds, companion]);
   const { log, status: statusLog, refresh: refreshLog } = useJobLog(job.id, 2000);
   const logRef = useRef<HTMLDivElement>(null);
   // Track whether we should auto-scroll to bottom

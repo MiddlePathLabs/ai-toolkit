@@ -331,6 +331,41 @@ def test_load_preview_turbo_inactive_until_activate(tmp_path):
         assert param.device.type == "cpu"
 
 
+def test_load_preview_turbo_builds_and_applies_non_unit_strength(tmp_path):
+    # ed82f4a5: constructing the network at strength != 1.0 crashed before any
+    # LoRA module existed; 1.0 never tripped it.
+    dit = PreviewTurboDit()
+    down, up = _pair(8, 8)
+    path = tmp_path / "turbo.safetensors"
+    save_file(
+        {
+            "lora_unet_qkv.lora_down.weight": down,
+            "lora_unet_qkv.lora_up.weight": up,
+            "lora_unet_qkv.alpha": torch.tensor(4.0),
+        },
+        str(path),
+    )
+    turbo = load_preview_turbo(
+        dit, str(path), 0.5, target_lin_modules=["PreviewTurboDit"]
+    )
+    assert turbo.report.matched == 1
+    x = torch.randn(2, 8)
+    with torch.no_grad():
+        y0 = dit.qkv(x)
+    turbo.activate(dit, "cpu", dit.qkv.weight.dtype)
+    assert turbo.network.multiplier == 0.5
+    assert float(turbo.network.torch_multiplier.flatten()[0]) == 0.5
+    with torch.no_grad():
+        y_half = dit.qkv(x) - y0
+    turbo.deactivate()
+    turbo.strength = 1.0
+    turbo.activate(dit, "cpu", dit.qkv.weight.dtype)
+    with torch.no_grad():
+        y_full = dit.qkv(x) - y0
+    turbo.deactivate()
+    assert torch.allclose(y_half * 2, y_full, atol=1e-5)
+
+
 def test_preview_turbo_forces_distilled_steps_and_sigmas():
     # The Turbo LoRA samples on its own 6-step schedule: sample_steps AND
     # explicit sample.sigmas give way (Fizgig 32684eb2; moss/qwen holders

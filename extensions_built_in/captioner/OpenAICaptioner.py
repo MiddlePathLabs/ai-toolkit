@@ -149,7 +149,11 @@ class OpenAICaptionConfig(CaptionConfig):
             raise ValueError(f"reasoning_effort must be one of {REASONING_EFFORTS} or 'default', got {effort!r}")
         self.reasoning_effort = effort
         budget = kwargs.get("thinking_budget", None)
-        self.thinking_budget = int(budget) if budget not in (None, "") and int(budget) > 0 else None
+        try:
+            budget = int(budget) if budget not in (None, "") else None
+        except (TypeError, ValueError):
+            raise ValueError(f"thinking_budget must be a whole number of tokens, got {budget!r}") from None
+        self.thinking_budget = budget if budget is not None and budget > 0 else None
         self.extra_body = kwargs.get("extra_body", None) or {}
         if not isinstance(self.extra_body, dict):
             raise ValueError("extra_body must be a mapping")
@@ -389,9 +393,13 @@ class OpenAICaptioner(BaseCaptioner):
         if self.caption_config.analyze_first:
             try:
                 prompt = self.caption_prompt_with_analysis(file_path, self.analyze_file(file_path))
-            except ValueError as e:
-                # a cut-off or empty analysis must not block the caption; write it
-                # the ordinary single-step way instead
+            except (ValueError, RuntimeError) as e:
+                if self.is_stopping:
+                    raise
+                # a cut-off, empty, timed-out or rejected analysis must not block
+                # the caption; write it the ordinary single-step way instead. A
+                # truly dead endpoint (_EndpointUnavailable) fails the caption
+                # request below too, and the loop aborts the job from there.
                 print(f"[AITK] analysis failed for {os.path.basename(file_path)} ({e}); "
                       "captioning it without the analysis step")
         return self.parse_response(self._post(self.build_payload(file_path, prompt)),

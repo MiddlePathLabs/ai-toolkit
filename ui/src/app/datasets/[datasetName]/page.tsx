@@ -57,8 +57,9 @@ export default function DatasetPage({ params }: { params: Promise<{ datasetName:
     wasAutoCaptioning.current = isAutoCaptioning;
   }, [isAutoCaptioning]);
 
-  const refreshImageList = (dbName: string) => {
-    setCaptionExtScanKey(k => k + 1);
+  // rescanCaptions is false on first load: CaptionExtSelect already scans on mount
+  const refreshImageList = (dbName: string, rescanCaptions = true) => {
+    if (rescanCaptions) setCaptionExtScanKey(k => k + 1);
     // Only allow one listImages request in flight at a time.
     if (isRefreshingRef.current) return;
     isRefreshingRef.current = true;
@@ -88,7 +89,7 @@ export default function DatasetPage({ params }: { params: Promise<{ datasetName:
 
   useEffect(() => {
     if (datasetName) {
-      refreshImageList(datasetName);
+      refreshImageList(datasetName, false);
     }
   }, [datasetName]);
 

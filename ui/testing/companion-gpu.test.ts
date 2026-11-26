@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const { companionGpuOf, gpusUsedBy, overlaps } = require('../cron/companionGpu');
+const { companionOf, companionGpuOf, gpusUsedBy, overlaps } = require('../cron/companionGpu');
 
 const cfg = (companion: any) => JSON.stringify({ config: { process: [{ companion }] } });
 
@@ -13,6 +13,11 @@ test('companion GPU is read only for active modes', () => {
   assert.equal(companionGpuOf(cfg({ mode: 'helper', gpu: '' })), null);
   assert.equal(companionGpuOf(cfg(undefined)), null);
   assert.equal(companionGpuOf('not json'), null);
+});
+
+test('companionOf returns the normalized mode with the GPU', () => {
+  assert.deepEqual(companionOf(cfg({ mode: 'Helper_Previews', gpu: ' 1 ' })), { gpu: '1', mode: 'helper_previews' });
+  assert.equal(companionOf(cfg({ mode: 'off', gpu: '1' })), null);
 });
 
 test('a job occupies its own GPUs plus its companion GPU', () => {

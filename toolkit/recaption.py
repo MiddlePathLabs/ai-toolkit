@@ -46,12 +46,8 @@ ORIG_SUFFIX = ".orig"
 _PROTOCOL_PREFIX = "@@RECAPTION@@ "
 _MAX_REQUEST_FAILURES = 3
 
-DEFAULT_CAPTION_PROMPT = (
-    "Caption this image as if you were going to try to generate it with an image generator. "
-    "Be thorough and describe everything in the image. Be decisive by stating things as they "
-    "are. Do not say things like \"It appears that\" or \"possibly\". No preamble. Just get to "
-    "the point."
-)
+# byte-identical to captionPresets.json "general_image" (the fallback if that file is unreadable)
+DEFAULT_CAPTION_PROMPT = "Caption this image as if you were going to try to generate it with an image generator. Be thorough and describe everything in the image. Be decisive by stating things as they are. Do not say things like \"It appears that\" Or \"possibly\". Start out with things like \"A person on the beach\" or \"A black dragon\". No preamble. Just get to the point."
 
 # Image caption presets shared with the UI's Auto Caption dialog. With no caption_prompt
 # set, recaption uses the preset that dialog offers for the model being trained.
@@ -63,6 +59,15 @@ _ARCH_PRESETS = (
     ("minimax_h3", "minimax_image"),
     ("p_h3_image", "minimax_image"),
 )
+
+
+# the dataloader replaces either token with the trigger word (prompt_utils)
+TRIGGER_TOKENS = ("[trigger]", "[name]")
+
+
+def has_trigger_token(caption: str) -> bool:
+    """True when the caption carries a literal trigger token the dataloader expands."""
+    return any(token in caption for token in TRIGGER_TOKENS)
 
 
 def default_prompt_for_arch(arch: Optional[str]) -> str:
@@ -130,7 +135,7 @@ def clean_new_caption(text: str, trigger: Optional[str]) -> str:
     if trigger and "\n" not in caption:
         # a multi-line caption has a structure a prefix would break; the dataloader
         # still adds the trigger to it at train time
-        has_token = "[trigger]" in caption or "[name]" in caption
+        has_token = has_trigger_token(caption)
         if not has_token and trigger.casefold() not in caption.casefold():
             caption = f"[trigger], {caption}"
     return caption

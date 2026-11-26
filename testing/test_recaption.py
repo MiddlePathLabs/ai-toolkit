@@ -737,3 +737,27 @@ def test_api_backend_analyze_first_runs_two_requests(server, tmp_path):
         assert server.prompts[1].startswith("PROMPT-1") and "<analysis>" in server.prompts[1]
     finally:
         backend.close()
+
+
+def test_default_caption_prompt_matches_general_image_preset():
+    with open(rc._CAPTION_PRESETS_PATH, "r", encoding="utf-8") as f:
+        assert rc.DEFAULT_CAPTION_PROMPT == json.load(f)["general_image"]
+
+
+@pytest.mark.parametrize("raw, expected", [(None, True), (True, True), (False, False), (0, False), (1, True)])
+def test_dataset_auto_recaption_flag_is_truthy(raw, expected):
+    from toolkit.config_modules import DatasetConfig
+
+    kwargs = {"folder_path": "x"}
+    if raw is not None:
+        kwargs["auto_recaption"] = raw
+    assert DatasetConfig(**kwargs).auto_recaption is expected
+
+
+def test_ensure_trigger_counts_literal_tokens_for_any_trigger():
+    from extensions_built_in.captioner.BaseCaptioner import ensure_trigger_in_caption
+
+    assert ensure_trigger_in_caption("[trigger] on a beach", "ohwx") == "[trigger] on a beach"
+    assert ensure_trigger_in_caption("[name] on a beach", "ohwx") == "[name] on a beach"
+    assert ensure_trigger_in_caption("a man on a beach", "ohwx") == "ohwx, a man on a beach"
+    assert ensure_trigger_in_caption("ohwx on a beach", "ohwx") == "ohwx on a beach"

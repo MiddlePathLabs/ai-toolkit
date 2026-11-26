@@ -3669,9 +3669,10 @@ class BaseSDTrainProcess(BaseTrainProcess):
         # no reason to load the (25 GB) text encoder up front. Models that opt
         # in (currently MiniMax-H3) install a stub and materialize the real
         # weights on the first actual encode; other models ignore the attribute.
-        if (
-            self.train_config.cache_text_embeddings
-            and not self.train_config.train_text_encoder
+        from toolkit.companion import text_encoder_deferred
+        if text_encoder_deferred(
+            self.train_config.cache_text_embeddings,
+            self.train_config.train_text_encoder,
         ):
             self.sd.defer_text_encoder = True
         # run base sd process run

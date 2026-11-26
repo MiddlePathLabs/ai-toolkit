@@ -67,7 +67,7 @@ export async function POST(request: Request) {
   }
 
   let total = 0;
-  const counts = new Map<string, number>();
+  const counts = new Map<string, { count: number; spellings: Map<string, number> }>();
   for (const { media, others } of dirs) {
     total += media.length;
     if (others.length === 0) continue;
@@ -84,12 +84,27 @@ export async function POST(request: Request) {
         }
       }
       if (!ext || IGNORED_EXTS.has(ext.toLowerCase())) continue;
-      counts.set(ext, (counts.get(ext) || 0) + 1);
+      // `img.TXT` and `img.txt` are one variant; report it under its most common spelling
+      const key = ext.toLowerCase();
+      const entry = counts.get(key) || { count: 0, spellings: new Map<string, number>() };
+      entry.count += 1;
+      entry.spellings.set(ext, (entry.spellings.get(ext) || 0) + 1);
+      counts.set(key, entry);
     }
   }
 
   const exts = Array.from(counts.entries())
-    .map(([ext, count]) => ({ ext, count }))
+    .map(([key, { count, spellings }]) => {
+      let ext = key;
+      let best = -1;
+      for (const [spelling, n] of spellings) {
+        if (n > best || (n === best && spelling === key)) {
+          ext = spelling;
+          best = n;
+        }
+      }
+      return { ext, count };
+    })
     .sort((a, b) => b.count - a.count || a.ext.localeCompare(b.ext));
   return NextResponse.json({ total, exts });
 }

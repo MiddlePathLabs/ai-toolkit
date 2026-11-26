@@ -410,3 +410,16 @@ def test_companion_text_encoder_fit_guard():
     check_companion_text_encoder_fit(CompanionConfig(mode="off"), "minimax_h3", False, False,
                                      total_mib_fn=gib32)
     check_companion_text_encoder_fit(None, "minimax_h3", False, False, total_mib_fn=gib32)
+    # a trained text encoder always loads, cached embeddings or not
+    for cached in (False, True):
+        with pytest.raises(ValueError, match="train_text_encoder"):
+            check_companion_text_encoder_fit(cfg, "minimax_h3", cached, True, total_mib_fn=gib32)
+
+
+def test_text_encoder_deferred_matches_trainer_condition():
+    from toolkit.companion import text_encoder_deferred
+
+    assert text_encoder_deferred(True, False)
+    assert not text_encoder_deferred(True, True)
+    assert not text_encoder_deferred(False, False)
+    assert not text_encoder_deferred(False, True)

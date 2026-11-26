@@ -48,7 +48,11 @@ def ensure_trigger_in_caption(caption: str, trigger: Optional[str], caption_exte
             return caption
         except ValueError:
             pass
-    if trigger in caption or (trigger == "[trigger]" and "[name]" in caption):
+    from toolkit.recaption import has_trigger_token
+
+    # a literal [trigger]/[name] expands to the trigger word at train time, so it
+    # counts as present whatever trigger word is set
+    if trigger in caption or has_trigger_token(caption):
         return caption
     if "\n" in stripped:
         # multi-line captions (lyrics, MiniMax's field layout) have a structure a

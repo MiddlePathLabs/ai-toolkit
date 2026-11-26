@@ -392,9 +392,76 @@ def test_analyze_first_falls_back_when_analysis_fails(tmp_path, capsys):
     assert "captioning it without the analysis step" in capsys.readouterr().out
 
 
+def test_analyze_first_falls_back_when_analysis_request_fails(tmp_path, capsys):
+    cap = _make(tmp_path, "http://127.0.0.1:9", caption_prompt="Describe.", analyze_first=True)
+    calls = []
+
+    def post(payload):
+        calls.append(payload)
+        if len(calls) == 1:
+            raise RuntimeError("request failed after 3 attempts: read timed out")
+        return {"choices": [{"message": {"content": "plain caption"}, "finish_reason": "stop"}]}
+
+    cap._post = post
+    assert cap.get_caption_for_file(_png(tmp_path)) == "plain caption"
+    assert len(calls) == 2 and "<analysis>" not in _prompt_text(calls[1])
+    assert "captioning it without the analysis step" in capsys.readouterr().out
+
+
+def test_analyze_first_falls_back_when_analysis_times_out(tmp_path, capsys):
+    # through the real _post: a timeout after retries surfaces as _EndpointUnavailable
+    import requests
+
+    cap = _make(tmp_path, "http://127.0.0.1:9", caption_prompt="Describe.", analyze_first=True,
+                max_retries=0)
+    cap.load_model()
+    ok = Mock(status_code=200)
+    ok.json.return_value = {"choices": [{"message": {"content": "plain caption"}, "finish_reason": "stop"}]}
+    cap.session.post = Mock(side_effect=[requests.Timeout("read timed out"), ok])
+    assert cap.get_caption_for_file(_png(tmp_path)) == "plain caption"
+    assert cap.session.post.call_count == 2
+    assert "captioning it without the analysis step" in capsys.readouterr().out
+
+
+def test_analyze_first_does_not_swallow_stop_or_dead_endpoint(tmp_path):
+    from extensions_built_in.captioner.OpenAICaptioner import _EndpointUnavailable
+
+    cap = _make(tmp_path, "http://127.0.0.1:9", caption_prompt="Describe.", analyze_first=True)
+    calls = []
+
+    def dead(payload):
+        calls.append(payload)
+        raise _EndpointUnavailable("HTTP 401: unauthorized")
+
+    # the plain caption request hits the same dead endpoint and still aborts the job
+    cap._post = dead
+    with pytest.raises(_EndpointUnavailable):
+        cap.get_caption_for_file(_png(tmp_path))
+    assert len(calls) == 2
+
+    def stopping(payload):
+        calls.append(payload)
+        raise RuntimeError("stopping")
+
+    calls.clear()
+    cap._post = stopping
+    cap.is_stopping = True
+    with pytest.raises(RuntimeError, match="stopping"):
+        cap.get_caption_for_file(_png(tmp_path))
+    assert len(calls) == 1
+
+
 def test_analyze_first_config_validation():
     from extensions_built_in.captioner.OpenAICaptioner import OpenAICaptionConfig
     cc = OpenAICaptionConfig(model_name_or_path="m", extensions=["png"], path_to_caption=".", analyze_first=True, analysis_reasoning_effort="off")
     assert cc.analyze_first and cc.analysis_reasoning_effort == "none"
     with pytest.raises(ValueError):
         OpenAICaptionConfig(model_name_or_path="m", extensions=["png"], path_to_caption=".", analysis_reasoning_effort="huge")
+
+
+def test_thinking_budget_must_be_numeric():
+    from extensions_built_in.captioner.OpenAICaptioner import OpenAICaptionConfig
+    with pytest.raises(ValueError, match="thinking_budget must be a whole number"):
+        OpenAICaptionConfig(model_name_or_path="m", extensions=["png"], path_to_caption=".", thinking_budget="lots")
+    cc = OpenAICaptionConfig(model_name_or_path="m", extensions=["png"], path_to_caption=".", thinking_budget="0")
+    assert cc.thinking_budget is None
