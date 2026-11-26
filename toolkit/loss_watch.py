@@ -15,6 +15,7 @@ Why timestep-normalize: a diffusion step's raw loss is dominated by the timestep
 the dice roll, not the image. Every residual below is loss minus the current per-timestep-bucket
 mean over the run so far.
 """
+import bisect
 import os
 
 _N_BUCKETS = 40  # timestep buckets over [0, 1] for the running-mean normalization
@@ -123,6 +124,10 @@ class PerImageAdaptiveLR:
         # and each image's latest per-window mean residual (lower = fitting better)
         self.newly_stuck: set[str] = set()
         self.last_residual: dict[str, float] = {}
+        # set by each epoch_boundary(), read by the UI logger only: per-key facts behind the
+        # verdict (rank among all residuals, trend) and the per-resolution average loss
+        self.last_details: dict[str, dict] = {}
+        self.last_resolution_avgs: dict[int, float] = {}
 
     # ---- per-step ------------------------------------------------------------
 
@@ -273,6 +278,14 @@ class PerImageAdaptiveLR:
 
                 self._mult[key] = mult
                 self.verdicts[key] = verdict
+                self.last_details[key] = {
+                    "residual": cur_residual,
+                    # share of all tracked (image, window) residuals at or below this one
+                    "rank": bisect.bisect_right(all_residuals, cur_residual) / n if n else 0.0,
+                    "improving": improving,
+                    "windows_seen": len(epochs_sorted),
+                    "stuck_windows": self._stuck_epochs.get(key, 0) if key in self._confirmed_stuck else 0,
+                }
 
             counts: dict[str, int] = {}
             for v in self.verdicts.values():
@@ -290,6 +303,9 @@ class PerImageAdaptiveLR:
             for (b, res), s in self._bsum.items():
                 res_sum[res] = res_sum.get(res, 0.0) + s
                 res_cnt[res] = res_cnt.get(res, 0) + self._bcnt[(b, res)]
+            self.last_resolution_avgs = {
+                res: res_sum[res] / res_cnt[res] for res in sorted(res_sum) if res_cnt[res]
+            }
             res_avgs = ""
             if len(res_sum) > 1:
                 res_avgs = ", ".join(
@@ -352,7 +368,7 @@ class PerImageAdaptiveLR:
         self._restored_residuals.pop(key, None)
         for d in (self._mult, self.verdicts, self._stuck_votes, self._clear_votes,
                   self._suspect_votes, self._exhaust_votes, self._stuck_epochs,
-                  self._healthy_epochs, self.last_residual):
+                  self._healthy_epochs, self.last_residual, self.last_details):
             d.pop(key, None)
         self._confirmed_stuck.discard(key)
         self._last_reported_stuck.discard(key)

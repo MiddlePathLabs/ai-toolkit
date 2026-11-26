@@ -276,14 +276,103 @@ class UILogger:
                 flip_x INTEGER NOT NULL, flip_y INTEGER NOT NULL,
                 resize_width INTEGER,
                 resize_height INTEGER,
+                raw_loss REAL,
+                t_norm REAL,
+                resolution INTEGER,
                 PRIMARY KEY (step, item)
             );
         """)
+        # raw_loss is the per-sample loss adaptive-lr sees: before SNR weighting, the
+        # adaptive-lr multiplier and any prior term. t_norm is the timestep on [0, 1] and
+        # resolution the nominal dataset resolution, the two keys adaptive-lr normalizes by.
         example_columns = {row[1] for row in con.execute("PRAGMA table_info(training_examples)")}
-        for column in ("resize_width", "resize_height"):
+        for column, kind in (("resize_width", "INTEGER"), ("resize_height", "INTEGER"),
+                             ("raw_loss", "REAL"), ("t_norm", "REAL"), ("resolution", "INTEGER")):
             if column not in example_columns:
-                con.execute(f"ALTER TABLE training_examples ADD COLUMN {column} INTEGER")
+                con.execute(f"ALTER TABLE training_examples ADD COLUMN {column} {kind}")
+
+        # One row per adaptive-lr window. No foreign key to steps: the window closes after
+        # step_num advances, before that step is committed. _prune_future_steps prunes these.
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS adaptive_lr_windows (
+                window INTEGER PRIMARY KEY,
+                step INTEGER NOT NULL,
+                mode TEXT NOT NULL,
+                images INTEGER NOT NULL,
+                resolution_avgs TEXT
+            );
+        """)
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS image_verdicts (
+                window INTEGER NOT NULL,
+                step INTEGER NOT NULL,
+                path TEXT NOT NULL,
+                verdict TEXT NOT NULL,
+                multiplier REAL NOT NULL,
+                residual REAL,
+                rank REAL,
+                improving INTEGER,
+                windows_seen INTEGER,
+                stuck_windows INTEGER,
+                PRIMARY KEY (window, path)
+            );
+        """)
+        con.execute("CREATE INDEX IF NOT EXISTS idx_image_verdicts_path ON image_verdicts (path, window);")
+        # Where each image's caption lives, as the trainer resolved it, so the UI edits
+        # exactly that file and only for images that belong to this job.
+        con.execute("""
+            CREATE TABLE IF NOT EXISTS image_captions (
+                path TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                caption_path TEXT NOT NULL,
+                json_key TEXT,
+                json_field TEXT
+            );
+        """)
         con.execute("COMMIT;")
+
+    def log_adaptive_lr_window(self, step: int, window: int, mode: str, verdicts, resolution_avgs,
+                               captions=None) -> None:
+        """Write one adaptive-lr window immediately (windows are rare; buffering would lose
+        the last one when commit()/_flush() have nothing else pending).
+
+        verdicts: iterable of (path, verdict, multiplier, residual, rank, improving,
+        windows_seen, stuck_windows). captions: iterable of (path, kind, caption_path,
+        json_key, json_field)."""
+        import json
+        if not self._started:
+            self.start()
+        assert self._con is not None
+        con = self._con
+        con.execute("BEGIN;")
+        try:
+            con.execute(
+                "INSERT INTO adaptive_lr_windows(window, step, mode, images, resolution_avgs) "
+                "VALUES(?, ?, ?, ?, ?) ON CONFLICT(window) DO UPDATE SET step=excluded.step, "
+                "mode=excluded.mode, images=excluded.images, resolution_avgs=excluded.resolution_avgs;",
+                (int(window), int(step), str(mode), 0,
+                 json.dumps({str(k): float(v) for k, v in (resolution_avgs or {}).items()})),
+            )
+            con.execute("DELETE FROM image_verdicts WHERE window = ?", (int(window),))
+            rows = [(int(window), int(step), *row) for row in verdicts]
+            con.executemany(
+                "INSERT INTO image_verdicts(window, step, path, verdict, multiplier, residual, rank, "
+                "improving, windows_seen, stuck_windows) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rows,
+            )
+            con.execute("UPDATE adaptive_lr_windows SET images = ? WHERE window = ?", (len(rows), int(window)))
+            if captions:
+                con.executemany(
+                    "INSERT INTO image_captions(path, kind, caption_path, json_key, json_field) "
+                    "VALUES (?, ?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET kind=excluded.kind, "
+                    "caption_path=excluded.caption_path, json_key=excluded.json_key, "
+                    "json_field=excluded.json_field;",
+                    list(captions),
+                )
+            con.execute("COMMIT;")
+        except Exception:
+            con.execute("ROLLBACK;")
+            raise
 
     def _coerce_value(self, v: Any) -> Tuple[Optional[float], Optional[str]]:
         if v is None:
@@ -304,6 +393,8 @@ class UILogger:
         con.execute("BEGIN;")
         # metrics rows cascade via FK ON DELETE CASCADE
         con.execute("DELETE FROM steps WHERE step > ?;", (current_step,))
+        con.execute("DELETE FROM adaptive_lr_windows WHERE step > ?;", (current_step,))
+        con.execute("DELETE FROM image_verdicts WHERE step > ?;", (current_step,))
         # drop any keys that no longer have any metrics, and clamp last_seen_step
         con.execute(
             "DELETE FROM metric_keys "
@@ -358,9 +449,11 @@ class UILogger:
             con.executemany(
                 """INSERT INTO training_examples
                    (step, item, path, caption, timestep, visual_loss, crop_x, crop_y,
-                    crop_width, crop_height, flip_x, flip_y, resize_width, resize_height)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                ((step, item, *row) for item, row in enumerate(rows)),
+                    crop_width, crop_height, flip_x, flip_y, resize_width, resize_height,
+                    raw_loss, t_norm, resolution)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                # 12-value rows predate raw_loss / t_norm / resolution
+                ((step, item, *row, *((None,) * (15 - len(row)))) for item, row in enumerate(rows)),
             )
 
         con.execute("COMMIT;")

@@ -32,6 +32,7 @@ def _training_hooks():
     names = {
         "_capture_training_state", "_restore_resume_loader_state", "_setup_recaption",
         "_recaption_items", "_recaption_on_window", "_recaption_poll", "_recaption_close",
+        "_replay_caption_resets", "_log_adaptive_lr_window", "_adaptive_lr_mode",
     }
     methods = [node for node in trainer.body if isinstance(node, ast.FunctionDef) and node.name in names]
     run = next(node for node in trainer.body if isinstance(node, ast.FunctionDef)
@@ -51,6 +52,8 @@ def _training_hooks():
         "get_dataloader_datasets": lambda loader: loader,
         "get_dataloader_state": lambda loader: {"schema": 1, "num_workers": 0, "datasets": []},
         "read_tread_seed": lambda _: None,
+        "UILogger": type("UILogger", (), {}),
+        "uses_adaptive_lr_step_scale": lambda _: False,
         "np": SimpleNamespace(random=SimpleNamespace(get_state=lambda: None, set_state=lambda _: None)),
         "torch": SimpleNamespace(
             random=SimpleNamespace(get_rng_state=_RngState, set_rng_state=lambda _: None),

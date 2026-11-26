@@ -635,7 +635,8 @@ class RecaptionManager:
 
     def _consider(self, step, key, file_item, watcher, file_items_by_path) -> bool:
         entry = self.items.get(key)
-        if entry is not None and entry.get("status") in ("pending", "gave_up", "proposed", "skipped"):
+        # "manual": the caption was written by hand from the Loss Report; never overwrite it
+        if entry is not None and entry.get("status") in ("pending", "gave_up", "proposed", "skipped", "manual"):
             return False
         if entry is not None and entry.get("request_failures", 0) >= _MAX_REQUEST_FAILURES:
             return False

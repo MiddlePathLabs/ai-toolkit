@@ -2289,7 +2289,73 @@ class BaseSDTrainProcess(BaseTrainProcess):
 
     # ---- auto-recaption for stuck images (toolkit/recaption.py) ----------------------
 
+    def _adaptive_lr_mode(self) -> str:
+        if getattr(self.train_config, 'per_image_adaptive_lr_stats_only', False):
+            return 'stats_only'
+        return 'lr' if uses_adaptive_lr_step_scale(self.train_config) else 'loss'
+
+    def _log_adaptive_lr_window(self, window_idx, dataloader):
+        """Record this window's verdicts for the UI's Loss Report. Main process, UI logger only;
+        never raises into training."""
+        try:
+            if (self.loss_watch is None or not self.accelerator.is_main_process
+                    or not isinstance(getattr(self, 'logger', None), UILogger)):
+                return
+            from toolkit.recaption import caption_target, group_file_items
+            watch = self.loss_watch
+            if not watch.verdicts:
+                return  # still warming up: an empty window would read as "all healthy"
+            verdicts = []
+            for key, verdict in watch.verdicts.items():
+                d = watch.last_details.get(key, {})
+                verdicts.append((
+                    key, verdict, float(watch.multiplier(key)),
+                    d.get("residual"), d.get("rank"),
+                    None if "improving" not in d else int(bool(d["improving"])),
+                    d.get("windows_seen"), d.get("stuck_windows"),
+                ))
+            logged = getattr(self, '_ui_caption_targets_logged', None)
+            if logged is None:
+                logged = self._ui_caption_targets_logged = set()
+            captions = []
+            pending = [key for key in watch.verdicts if key not in logged]
+            if pending:
+                items = group_file_items(get_dataloader_datasets(dataloader))
+                for key in pending:
+                    file_items = items.get(key)
+                    if not file_items:
+                        continue
+                    target = caption_target(file_items[0])
+                    captions.append((key, target["kind"], target["path"],
+                                     target.get("key"), target.get("field")))
+                    logged.add(key)
+            self.logger.log_adaptive_lr_window(
+                self.step_num, window_idx, self._adaptive_lr_mode(), verdicts,
+                watch.last_resolution_avgs, captions,
+            )
+        except Exception as e:
+            print_acc(f"[adaptive-lr] could not record window for the Loss Report ({e})")
+
+    def _replay_caption_resets(self):
+        """Forget watcher history for images whose caption changed since the checkpoint this
+        run resumed from (recaption, or a caption edited from the Loss Report while the job was
+        stopped). Runs whenever a watcher exists; recaption setup also calls it."""
+        if self.loss_watch is None:
+            return
+        from toolkit.recaption import STATE_FILENAME, sync_peer_resets
+        before = self._recaption_peer_seq
+        self._recaption_peer_seq = sync_peer_resets(
+            os.path.join(self.save_root, STATE_FILENAME), self.loss_watch, self._recaption_peer_seq)
+        if self._recaption_peer_seq != before:
+            print_acc(f"[adaptive-lr] caption changes since the checkpoint: those images are judged from scratch")
+
     def _setup_recaption(self, dataloader):
+        # Before any early return: a caption edited while recaption is off (or blocked) must
+        # still clear that image's history. The recaption path's own sync below is then a no-op.
+        try:
+            self._replay_caption_resets()
+        except Exception as e:
+            print_acc(f"[adaptive-lr] could not replay caption changes ({e})")
         cfg = getattr(self.train_config, 'per_image_adaptive_lr_recaption', None)
         if cfg is None or not cfg.enabled or self.loss_watch is None:
             return
@@ -5120,6 +5186,7 @@ class BaseSDTrainProcess(BaseTrainProcess):
                         for ds in get_dataloader_datasets(dataloader):
                             for file_item in getattr(ds, 'file_list', []):
                                 file_item.loss_multiplier = self.loss_watch.multiplier(file_item.path)
+                    self._log_adaptive_lr_window(window_idx, dataloader)
                 self._recaption_poll()
 
         self._recaption_close()

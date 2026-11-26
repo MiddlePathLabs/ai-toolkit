@@ -4476,6 +4476,9 @@ class SDTrainer(BaseSDTrainProcess):
             )
             prior_valid = prior_valid & positive_weight
         loss = visual_loss
+        # The Loss Report's triage view compares images on this value, the same one the
+        # adaptive-lr watcher sees: before SNR weighting, the watcher's multiplier and any prior.
+        _report_raw_loss = loss.detach() if torch.is_tensor(loss) else None
         # per-image adaptive LR: record each item's raw per-sample loss (pre-multiplier) against
         # its timestep, keyed by file path. Model- and network-agnostic — this is the one shared
         # loss path for every architecture and both LoKr and LoRA. Never raises into training.
@@ -4536,13 +4539,19 @@ class SDTrainer(BaseSDTrainProcess):
             report_eligible = objective_eligible
             if _depth_gates is not None:
                 report_eligible = report_eligible & ~_depth_gates["diffusion_zero"]
+            raw = loss.detach()
+            if (_report_raw_loss is not None and _report_raw_loss.ndim == 1
+                    and _report_raw_loss.numel() == loss.numel()):
+                raw = _report_raw_loss
             values = torch.stack((
                 loss.detach().float(),
                 timesteps.detach().reshape(-1).float(),
                 report_eligible.reshape(-1).float(),
+                raw.float().to(loss.device),
             ), dim=1).cpu().tolist()
             prompts = kwargs.get("report_prompts")
-            for index, (item, (value, timestep, eligible)) in enumerate(zip(batch.file_items, values)):
+            num_train_timesteps = float(getattr(self.train_config, 'num_train_timesteps', 1000) or 1000)
+            for index, (item, (value, timestep, eligible, raw_value)) in enumerate(zip(batch.file_items, values)):
                 if (not eligible or item.is_video or item.is_audio_model
                         or getattr(item, "is_audio_only", False)):
                     continue
@@ -4558,6 +4567,11 @@ class SDTrainer(BaseSDTrainProcess):
                     int(item.flip_x), int(item.flip_y),
                     item.scale_to_width if can_preview_crop else None,
                     item.scale_to_height if can_preview_crop else None,
+                    raw_value,
+                    timestep / num_train_timesteps,
+                    # nominal resolution tier, as the adaptive-lr watcher buckets it
+                    int(getattr(item.dataset_config, 'resolution', 0) or 0)
+                    if not isinstance(getattr(item.dataset_config, 'resolution', 0), (list, tuple)) else 0,
                 ))
 
         # Depth-anchor alternation: alternating samples on a depth step drop out
