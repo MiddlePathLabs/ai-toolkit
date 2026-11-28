@@ -220,7 +220,7 @@ def known_fused_backward_from_config(
         return bool(params.get("fused", True))
     if name in {"adamconvrot", "adam_convrot"}:
         return bool(params.get("fused", False))
-    if name == "muon":
+    if name in {"muon", "came"}:
         return False
     return None
 
@@ -317,6 +317,15 @@ def classify_optimizer(optimizer: Any) -> OptimizerCapabilities:
         # grads, so a transient group-LR scale is a faithful final-update
         # scale (momentum buffer and orthogonalized update are lr-independent)
         # and a grad-none mask is a faithful inactive-param mask.
+        return group_lr("step")
+
+    if name == "CAME" and "toolkit.optimizers" in module:
+        # Vendored CAME (Fizgig #416, v9.9.0).  group["lr"] touches the
+        # update only through the final scale and the equally lr-proportional
+        # weight-decay term — the factored/unfactored update path is
+        # otherwise lr-independent — so a transient group-LR scale is a
+        # faithful final-update scale.  Params without a grad are skipped,
+        # so a grad-none mask is a faithful inactive-param mask.
         return group_lr("step")
 
     if name == "Adam8bit" and "toolkit.optimizers.adam8bit" in module:

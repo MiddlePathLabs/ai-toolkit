@@ -169,6 +169,45 @@ def get_optimizer(
         else:
             from toolkit.optimizers.muon import Muon
             optimizer = Muon(params, lr=float(learning_rate), **optimizer_params)
+    elif lower_type == 'came':
+        # CAME — Confidence-guided Adaptive Memory Efficient optimization
+        # (Luo et al., ACL 2023), vendored copy (MIT; see file header).
+        # Adafactor's factored state with a confidence-guided update that
+        # divides by how unsteady the update has been.  It runs at the rate
+        # it is given — group lr drives the step like AdamW, so adaptive LR
+        # and per_image_adaptive_lr_mode: lr apply — but at the same rate its
+        # steps run larger than AdamW's, so rates do not carry over 1:1
+        # (Fizgig #416, v9.9.0: every Style preset they ship moved to CAME
+        # at a fixed 5e-5; Muon at 5e-5 learned no style in 50 epochs where
+        # CAME had it by epoch 20).
+        from toolkit.optimizers.came import CAME
+        lr = float(learning_rate)
+        if not lr > 0:
+            # upstream's constructor only asserts (bare, and gone under
+            # python -O); fail with a message at the boundary users hit
+            raise ValueError(
+                f'came optimizer requires lr > 0, got {learning_rate!r}'
+            )
+        # Every sibling branch takes a scalar eps, so a hand-written config
+        # naturally carries optimizer_params: {eps: 1e-6}; CAME's step()
+        # subscripts group['eps'][0], which builds fine and dies mid-run
+        # with a TypeError.  Expand a scalar to (eps, instability-eps),
+        # take a 2-sequence as-is, and fail anything else here with the
+        # expected shape named.
+        eps = optimizer_params.get('eps')
+        if eps is None:
+            pass  # upstream default (1e-30, 1e-16)
+        elif isinstance(eps, (int, float)):
+            optimizer_params['eps'] = (float(eps), 1e-16)
+        elif isinstance(eps, (list, tuple)) and len(eps) == 2:
+            optimizer_params['eps'] = tuple(eps)
+        else:
+            raise ValueError(
+                'came optimizer eps must be a scalar (expanded to '
+                '(eps, 1e-16)) or a (eps_sq_grad, eps_instability) pair, '
+                f'got {eps!r}'
+            )
+        optimizer = CAME(params, lr=lr, **optimizer_params)
     else:
         raise ValueError(f'Unknown optimizer type {optimizer_type}')
     # New factory branches must be classified in toolkit/optimizer_runtime.py

@@ -180,6 +180,7 @@ def test_classify_factory_branches_cpu():
         ("adamw8", {}, "group_lr", "step", True, True),
         ("prodigy8bit", {}, "native", "step", True, True),
         ("muon", {}, "group_lr", "step", True, True),
+        ("came", {}, "group_lr", "step", True, True),
         ("prodigy", {}, "unsupported", "step", False, True),
     ]
     for name, params, strategy, phase, supported, mask in cases:
