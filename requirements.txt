@@ -1,2 +1,7 @@
 -r requirements_base.txt
 scipy==1.12.0
+# GHSA-g4qv-2jxx-769h: Pillow < 13 parses a crafted PNG eXIf chunk in
+# quadratic time (measured 3.5 s CPU for one 1.5 MB file on 12.3.0, and
+# every dataset image goes through Pillow).  13.0.0 validates the TIFF
+# header up front; no cost on well-formed files.
+pillow>=13.0.0
