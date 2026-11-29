@@ -575,22 +575,9 @@ class CategoryStopConfig:
 
     def __init__(self, **kwargs):
         def _step(key: str) -> Optional[int]:
-            raw = kwargs.get(key, None)
-            if raw is None:
-                return None
-            if isinstance(raw, bool):
-                raise ValueError(f"category_stop.{key} must be an integer step, got {raw!r}")
-            try:
-                value = int(raw)
-            except (TypeError, ValueError):
-                raise ValueError(
-                    f"category_stop.{key} must be an integer step, got {raw!r}"
-                ) from None
-            if isinstance(raw, float) and float(value) != float(raw):
-                raise ValueError(f"category_stop.{key} must be an integer step, got {raw!r}")
-            if value < 1:
-                raise ValueError(f"category_stop.{key} must be >= 1, got {value}")
-            return value
+            return _integer_kwarg(
+                f"category_stop.{key}", kwargs.get(key, None), allow_none=True, minimum=1
+            )
 
         self.photo_step: Optional[int] = _step("photo_step")
         self.clip_step: Optional[int] = _step("clip_step")
@@ -690,6 +677,19 @@ class TrainConfig:
         _tmap_images = kwargs.get('training_maps_images', None)
         self.training_maps_images: int = int(_tmap_images) if _tmap_images is not None else 3
         self.gradient_checkpointing = kwargs.get('gradient_checkpointing', True)
+        # Partial gradient checkpointing (kohya sd-scripts #2485 /
+        # musubi-tuner): the last N transformer trunk blocks keep their
+        # activations instead of recomputing them in backward -- spare VRAM
+        # buys step speed, gradients unchanged. 0 (default) checkpoints every
+        # block. Needs gradient_checkpointing; not with model.layer_offloading.
+        # Supported archs expose set_gradient_checkpointing_skip_blocks, the
+        # trainer fails fast on the others. See toolkit/util/partial_checkpointing.py.
+        self.gradient_checkpointing_skip_blocks: int = _integer_kwarg(
+            "gradient_checkpointing_skip_blocks",
+            kwargs.get('gradient_checkpointing_skip_blocks'),
+            minimum=0,
+            none_default=0,  # UI-saved configs can carry an explicit null
+        )
         self.weight_jitter = kwargs.get('weight_jitter', 0.0)
         self.merge_network_on_save = kwargs.get('merge_network_on_save', False)
         self.merge_network_on_save_strength = kwargs.get('merge_network_on_save_strength', 1.0)
@@ -880,18 +880,7 @@ class TrainConfig:
                 f"tread_ratio must be in [0, 1), got {self.tread_ratio}"
             )
         def _tread_block_index(name: str, default: int) -> int:
-            raw = kwargs.get(name, default)
-            if raw is None:
-                raise ValueError(f"{name} must be an integer, got None")
-            if isinstance(raw, bool):
-                raise ValueError(f"{name} must be an integer, got {raw!r}")
-            try:
-                value = int(raw)
-            except (TypeError, ValueError):
-                raise ValueError(f"{name} must be an integer, got {raw!r}") from None
-            if isinstance(raw, float) and float(value) != float(raw):
-                raise ValueError(f"{name} must be an integer, got {raw!r}")
-            return value
+            return _integer_kwarg(name, kwargs.get(name, default))
 
         self.tread_start = _tread_block_index("tread_start", 2)
         self.tread_end = _tread_block_index("tread_end", 47)
@@ -1422,6 +1411,41 @@ class ModelConfig:
             )
 
 
+def _integer_kwarg(
+    qualname: str,
+    raw,
+    *,
+    minimum: Optional[int] = None,
+    none_default: Optional[int] = None,
+    allow_none: bool = False,
+) -> Optional[int]:
+    """Coerce one config kwarg to an int with fail-fast validation.
+
+    Rejects bools, non-numeric values and fractional floats under the caller's
+    qualified name. ``None`` maps to ``none_default`` when given, passes through
+    when ``allow_none``, and raises otherwise. Shared by TrainConfig
+    (gradient_checkpointing_skip_blocks), the H3 TREAD block indices and
+    CategoryStopConfig steps so the fourth copy does not appear.
+    """
+    if raw is None:
+        if none_default is not None:
+            return none_default
+        if allow_none:
+            return None
+        raise ValueError(f"{qualname} must be an integer, got None")
+    if isinstance(raw, bool):
+        raise ValueError(f"{qualname} must be an integer, got {raw!r}")
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"{qualname} must be an integer, got {raw!r}") from None
+    if isinstance(raw, float) and float(value) != float(raw):
+        raise ValueError(f"{qualname} must be an integer, got {raw!r}")
+    if minimum is not None and value < minimum:
+        raise ValueError(f"{qualname} must be >= {minimum}, got {value}")
+    return value
+
+
 def validate_block_compile_under_checkpointing(
     model_config: "ModelConfig", gradient_checkpointing: bool
 ) -> None:
@@ -1462,6 +1486,38 @@ def validate_block_compile_under_checkpointing(
             "cannot fall back at runtime. Use convrot8_backward: native, or "
             "set model.block_compile_with_checkpointing: false (on krea2 it "
             "defaults to true under compile)."
+        )
+
+
+def validate_gradient_checkpointing_skip_blocks(
+    train_config: "TrainConfig", model_config: "ModelConfig"
+) -> None:
+    """Fail fast on partial gradient checkpointing combinations that cannot
+    work (see toolkit/util/partial_checkpointing.py):
+
+    - skipping needs checkpointing on: without it there is no recompute to skip
+    - a skipped block keeps its saved tensors (inputs and weights) for the
+      backward pass, which a block whose weights bounce CPU<->GPU under
+      ``model.layer_offloading`` must not.
+    """
+    skip = train_config.gradient_checkpointing_skip_blocks
+    if skip <= 0:
+        return
+    if not train_config.gradient_checkpointing:
+        raise ValueError(
+            "gradient_checkpointing_skip_blocks needs gradient_checkpointing: "
+            f"true (got {skip} skipped blocks with checkpointing off)"
+        )
+    if (
+        model_config.layer_offloading
+        and model_config.layer_offloading_transformer_percent > 0
+    ):
+        raise ValueError(
+            "gradient_checkpointing_skip_blocks cannot be combined with "
+            "model.layer_offloading: a block that skips checkpointing keeps "
+            "its saved tensors for the backward pass, which an offloaded "
+            "(CPU-bouncing) weight must not. Use skipped blocks or layer "
+            "offloading, not both"
         )
 
 
@@ -2680,6 +2736,7 @@ def validate_configs(
     validate_block_compile_under_checkpointing(
         model_config, train_config.gradient_checkpointing
     )
+    validate_gradient_checkpointing_skip_blocks(train_config, model_config)
 
 
 def collect_admission_diagnostics(raw_config, *, source: str = "api"):

@@ -30,6 +30,8 @@ from torch import Tensor
 from torch.nn.attention import SDPBackend, sdpa_kernel
 from torch.utils.checkpoint import checkpoint
 
+from toolkit.util.partial_checkpointing import block_is_checkpointed, validate_skip
+
 
 def rope(pos: Tensor, dim: int, theta: float = 1e4, ntk: float = 1.0) -> Tensor:
     # MPS has no float64
@@ -435,6 +437,9 @@ class SingleStreamDiT(nn.Module, OstrisModelMixin):
         super().__init__()
         self.config = config
         self.gradient_checkpointing = False
+        # partial checkpointing: >0 keeps activations for the last N trunk
+        # blocks (text fusion is never checkpointed, so the count is trunk-only)
+        self.gradient_checkpointing_skip_blocks = 0
 
         headdim = config.features // config.heads
         axes = [
@@ -502,6 +507,11 @@ class SingleStreamDiT(nn.Module, OstrisModelMixin):
 
     def disable_gradient_checkpointing(self):
         self.gradient_checkpointing = False
+
+    def set_gradient_checkpointing_skip_blocks(self, n: int) -> None:
+        self.gradient_checkpointing_skip_blocks = validate_skip(
+            n, len(self.blocks), type(self).__name__
+        )
 
     def forward(
         self,
@@ -594,8 +604,14 @@ class SingleStreamDiT(nn.Module, OstrisModelMixin):
             attn_probe.layout((txtlen, txtlen + imglen), 0, combined.shape[1],
                               txtlen + imglen, padmask)
 
-        for block, blockkv in zip(self.blocks, blockcaches):
-            if self.gradient_checkpointing and torch.is_grad_enabled():
+        for i, (block, blockkv) in enumerate(zip(self.blocks, blockcaches)):
+            if (
+                self.gradient_checkpointing
+                and torch.is_grad_enabled()
+                and block_is_checkpointed(
+                    i, len(self.blocks), self.gradient_checkpointing_skip_blocks
+                )
+            ):
                 checkpoint_context = getattr(
                     self, "_aitk_semantic_checkpoint_context_fn", None
                 )
@@ -608,6 +624,13 @@ class SingleStreamDiT(nn.Module, OstrisModelMixin):
                     blockvec,
                     freqs,
                     mask,
+                    # keep the two branches argument-identical: during training
+                    # these are None/None/None, but a grad-enabled ref K/V pass
+                    # with skip > 0 would otherwise fill the cache only for the
+                    # skipped (direct) blocks
+                    ref_span=ref_span,
+                    kv_capture=ref_kv_capture,
+                    kv_cache=blockkv,
                     **checkpoint_kwargs,
                 )
             else:

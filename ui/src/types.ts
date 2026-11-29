@@ -349,6 +349,7 @@ export interface TrainConfig {
   train_unet: boolean;
   train_text_encoder: boolean;
   gradient_checkpointing: boolean;
+  gradient_checkpointing_skip_blocks?: number;
   noise_scheduler: string;
   timestep_type: string;
   content_or_style: string;

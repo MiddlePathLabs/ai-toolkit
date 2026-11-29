@@ -120,6 +120,28 @@ from toolkit.util.get_model import get_model_class
 from toolkit.basic import flush
 
 
+def _apply_gradient_checkpointing_skip_blocks(unet, train_config) -> None:
+    """Partial gradient checkpointing: the last N trunk blocks keep their
+    activations (toolkit/util/partial_checkpointing.py). Fails fast on
+    architectures without the set_gradient_checkpointing_skip_blocks contract
+    rather than silently ignoring the setting."""
+    skip = train_config.gradient_checkpointing_skip_blocks
+    if not skip:
+        return
+    setter = getattr(unet, 'set_gradient_checkpointing_skip_blocks', None)
+    if not callable(setter):
+        raise ValueError(
+            f"gradient_checkpointing_skip_blocks: {skip} is not supported for "
+            f"{type(unet).__name__}: this architecture does not implement partial "
+            "checkpointing"
+        )
+    setter(skip)
+    print_acc(
+        f"Partial gradient checkpointing: the last {skip} trunk blocks "
+        "keep their activations"
+    )
+
+
 def _use_block_compile(
     block_compile: bool,
     gradient_checkpointing: bool,
@@ -1141,6 +1163,13 @@ class BaseSDTrainProcess(BaseTrainProcess):
             "train": (
                 "resume_mode", "steps",
                 "gradient_checkpointing",
+                # partial checkpointing: same gradients, only memory/speed.
+                # Deliberately edited on the frozen v4 table too: v4+ raw states
+                # carry recipe_config_snapshot and _resume_snapshot_matches_current_recipe
+                # re-applies the CURRENT rules to both sides, so legacy version=4
+                # resumes (served this table via _RESUME_RECIPE_EXCLUSIONS[2]) are
+                # not pinned to the old key set.
+                "gradient_checkpointing_skip_blocks",
                 "unet_lr", "text_encoder_lr",
                 "weight_jitter",
                 "skip_first_sample", "force_first_sample",
@@ -3742,6 +3771,7 @@ class BaseSDTrainProcess(BaseTrainProcess):
                 unet.gradient_checkpointing = True
             else:
                 print("Gradient checkpointing not supported on this model")
+            _apply_gradient_checkpointing_skip_blocks(unet, self.train_config)
             if isinstance(text_encoder, list):
                 for te in text_encoder:
                     if hasattr(te, 'enable_gradient_checkpointing'):

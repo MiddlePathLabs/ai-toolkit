@@ -44,6 +44,8 @@ import torch.nn.functional as F
 from torch import nn
 from torch.utils.checkpoint import checkpoint
 
+from toolkit.util.partial_checkpointing import block_is_checkpointed, validate_skip
+
 try:
     from flash_attn import flash_attn_func as _flash_attn_func
 except ImportError:  # wheel absent: use_flash_attention stays a silent no-op
@@ -566,6 +568,10 @@ class MiniMaxH3Transformer(nn.Module, OstrisModelMixin):
         self.final_layer = MiniMaxH3FinalLayer(p)
 
         self.gradient_checkpointing = False
+        # partial checkpointing: >0 keeps activations for the last N trunk
+        # blocks; the token refiner stays checkpointed (excluded from the
+        # count, mirroring _H3_LAYOUT's ignore of token_refiner)
+        self.gradient_checkpointing_skip_blocks = 0
         # Compatibility fallback for direct callers that do not pass the
         # per-forward guard. H3's model wrapper passes that value explicitly
         # so no-grad guidance cannot desynchronize a pending checkpoint.
@@ -591,6 +597,11 @@ class MiniMaxH3Transformer(nn.Module, OstrisModelMixin):
 
     def disable_gradient_checkpointing(self):
         self.enable_gradient_checkpointing(False)
+
+    def set_gradient_checkpointing_skip_blocks(self, n: int) -> None:
+        self.gradient_checkpointing_skip_blocks = validate_skip(
+            n, len(self.blocks), type(self).__name__
+        )
 
     @property
     def device(self):
@@ -750,7 +761,13 @@ class MiniMaxH3Transformer(nn.Module, OstrisModelMixin):
                 x, rotary_emb, adaln_indices, attn_mask = gather_tread_state(
                     x, rotary_emb, adaln_indices, attn_mask, keep_idx
                 )
-            if torch.is_grad_enabled() and self.gradient_checkpointing:
+            if (
+                torch.is_grad_enabled()
+                and self.gradient_checkpointing
+                and block_is_checkpointed(
+                    i, len(self.blocks), self.gradient_checkpointing_skip_blocks
+                )
+            ):
                 x = checkpoint(
                     block,
                     x,
