@@ -12,6 +12,7 @@ import pytest
 from toolkit import recaption as rc
 from toolkit.config_modules import RecaptionConfig
 from toolkit.loss_watch import PerImageAdaptiveLR
+from toolkit.lazy_file_list import retain_mutable_items
 
 
 SOURCE = Path(__file__).resolve().parents[1] / "jobs/process/BaseSDTrainProcess.py"
@@ -50,6 +51,7 @@ def _training_hooks():
     namespace = {
         "copy": copy, "json": json, "os": os, "random": random, "print_acc": lambda *_: None,
         "get_dataloader_datasets": lambda loader: loader,
+        "retain_mutable_items": retain_mutable_items,
         "get_dataloader_state": lambda loader: {"schema": 1, "num_workers": 0, "datasets": []},
         "read_tread_seed": lambda _: None,
         "UILogger": type("UILogger", (), {}),
@@ -93,6 +95,7 @@ def host(tmp_path):
     trainer.data_loader_reg = None
     trainer.config = {}
     trainer.sd = None
+    trainer.model_config = SimpleNamespace(arch="krea2")
     trainer.step_num = 8
     trainer._adaptive_lr_window_steps = 2
     trainer._deterministic_resume_supported = lambda: (True, [])

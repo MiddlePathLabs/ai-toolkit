@@ -938,10 +938,15 @@ def sync_peer_resets(state_path: str, watcher, last_seq: int) -> int:
     return last_seq
 
 
-def group_file_items(datasets: Iterable) -> Dict[str, list]:
+def group_file_items(datasets: Iterable, *, mutable: bool = False) -> Dict[str, list]:
+    from toolkit.lazy_file_list import retain_mutable_items
+
     out: Dict[str, list] = {}
     for ds in datasets:
-        for item in getattr(ds, "file_list", []):
+        items = getattr(ds, "file_list", [])
+        if mutable:
+            retain_mutable_items(items)
+        for item in items:
             out.setdefault(item.path, []).append(item)
     return out
 

@@ -218,7 +218,7 @@ def known_fused_backward_from_config(
         return True
     if name in {"automagic3", "automagic4", "automagicexperiment", "automagicexperimental"}:
         return bool(params.get("fused", True))
-    if name in {"adamconvrot", "adam_convrot"}:
+    if name in {"adamconvrot", "adam_convrot", "adafactor"}:
         return bool(params.get("fused", False))
     if name in {"muon", "came"}:
         return False
@@ -350,6 +350,8 @@ def classify_optimizer(optimizer: Any) -> OptimizerCapabilities:
                 "per_image_adaptive_lr_mode: loss.",
                 mask=True,
             )
+        if _is_fused_backward(opt):
+            return native("backward")
         if _group_flag(opt, "beta1", None) is not None:
             return native("step")
         return group_lr("step")

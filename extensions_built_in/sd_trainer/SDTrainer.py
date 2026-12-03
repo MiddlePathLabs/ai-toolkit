@@ -16,6 +16,7 @@ from toolkit import train_tools
 from toolkit.basic import value_map, adain, get_mean_std
 from toolkit.clip_vision_adapter import ClipVisionAdapter
 from toolkit.config_modules import GenerateImageConfig, DepthConsistencyConfig, NormalIDConfig, BodyProportionConfig, FaceIDConfig, SubjectMaskConfig, BodyShapeConfig, VAEAnchorConfig, ShareConfig
+from toolkit.lazy_file_list import retain_mutable_items
 from toolkit.data_loader import get_dataloader_datasets
 from toolkit.data_transfer_object.data_loader import DataLoaderBatchDTO, FileItemDTO
 from toolkit.dto import DTO
@@ -1277,7 +1278,7 @@ class SDTrainer(BaseSDTrainProcess):
                 if not _ds_depth_active(dataset.dataset_config):
                     continue
                 cache_depth_gt(
-                    dataset.file_list, cfg,
+                    retain_mutable_items(dataset.file_list), cfg,
                     encoder=encoder, arch=arch, vae_id=vae_id,
                     device=self.device_torch,
                     roundtrip_fn=self._depth_vae_roundtrip,
@@ -1734,7 +1735,7 @@ class SDTrainer(BaseSDTrainProcess):
             for dataset in get_dataloader_datasets(loader):
                 if not _ds_normal_active(dataset.dataset_config):
                     continue
-                cache_normal_gt(dataset.file_list, cfg, encoder=encoder)
+                cache_normal_gt(retain_mutable_items(dataset.file_list), cfg, encoder=encoder)
 
         _cache_loader(self.data_loader)
         _cache_loader(self.data_loader_reg)
@@ -1940,7 +1941,7 @@ class SDTrainer(BaseSDTrainProcess):
             for dataset in get_dataloader_datasets(loader):
                 if not _ds_bp_active(dataset.dataset_config):
                     continue
-                cache_body_proportion(dataset.file_list, cfg, encoder=encoder)
+                cache_body_proportion(retain_mutable_items(dataset.file_list), cfg, encoder=encoder)
 
         _cache_loader(self.data_loader)
         _cache_loader(self.data_loader_reg)
@@ -2112,7 +2113,7 @@ class SDTrainer(BaseSDTrainProcess):
             for dataset in get_dataloader_datasets(loader):
                 if not _ds_id_active(dataset.dataset_config):
                     continue
-                cache_face_identity(dataset.file_list, cfg, encoder=encoder)
+                cache_face_identity(retain_mutable_items(dataset.file_list), cfg, encoder=encoder)
 
         _cache_loader(self.data_loader)
         _cache_loader(self.data_loader_reg)
@@ -2583,7 +2584,7 @@ class SDTrainer(BaseSDTrainProcess):
             for dataset in get_dataloader_datasets(loader):
                 if not _ds_bs_active(dataset.dataset_config):
                     continue
-                cache_body_shape(dataset.file_list, cfg, encoder=encoder)
+                cache_body_shape(retain_mutable_items(dataset.file_list), cfg, encoder=encoder)
 
     def _compute_body_shape_anchor_loss(self, noise_pred, noisy_latents, timesteps, batch):
         """Live decode + HybrIK forward + L1 on 10 SMPL betas (cosine-gated)."""
@@ -2720,7 +2721,7 @@ class SDTrainer(BaseSDTrainProcess):
             for dataset in get_dataloader_datasets(loader):
                 if not vae_anchor_active_for_dataset(cfg, dataset.dataset_config):
                     continue
-                cache_vae_anchor(dataset.file_list, cfg, encoder=encoder)
+                cache_vae_anchor(retain_mutable_items(dataset.file_list), cfg, encoder=encoder)
 
     def _compute_vae_anchor_anchor_loss(self, noise_pred, noisy_latents, timesteps, batch):
         """Live decode (training VAE) + Flux 2 encode + multi-scale cosine feature loss."""
@@ -3006,7 +3007,7 @@ class SDTrainer(BaseSDTrainProcess):
             _sm_preview_dir = os.path.join(self.save_root, 'subject_mask_previews')
             try:
                 for dataset in _sm_all_datasets:
-                    cache_subject_masks(dataset.file_list, self.subject_mask_config,
+                    cache_subject_masks(retain_mutable_items(dataset.file_list), self.subject_mask_config,
                                         preview_dir=_sm_preview_dir,
                                         subject_reference=_subject_ref)
             finally:

@@ -151,6 +151,16 @@ class ExponentialMovingAverage:
                     copy_stochastic(param, param_float)
                 
 
+    @torch.no_grad()
+    def reset_parameters(self, parameters: Iterable[torch.nn.Parameter]) -> None:
+        """Start a fresh average for parameters reinitialized during a save."""
+        restarted = {id(param) for param in parameters}
+        for index, param in enumerate(self._get_parameters(None)):
+            if id(param) in restarted:
+                self.shadow_params[index].copy_(param)
+                if self.collected_params is not None:
+                    self.collected_params[index].copy_(param)
+
     def copy_to(
             self,
             parameters: Optional[Iterable[torch.nn.Parameter]] = None

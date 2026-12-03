@@ -31,6 +31,7 @@ from toolkit.basic import value_map
 from toolkit.buckets import get_bucket_for_image_size
 from toolkit.clip_vision_adapter import ClipVisionAdapter
 from toolkit.custom_adapter import CustomAdapter
+from toolkit.lazy_file_list import retain_mutable_items
 from toolkit.data_loader import (
     get_dataloader_from_datasets,
     trigger_dataloader_setup_epoch,
@@ -1953,6 +1954,13 @@ class BaseSDTrainProcess(BaseTrainProcess):
     def end_step_hook(self):
         pass
 
+    def drop_optimizer_state(self, params):
+        # params that start over: the optimizer rebuilds their state on the next step
+        if self.optimizer is None:
+            return
+        for param in params:
+            self.optimizer.state.pop(param, None)
+
     def _save_live_weights(self, step_num: str, save_meta, prefix: str = '') -> str:
         # Serialize whichever weights are currently live in the network /
         # embedding / decorator / adapter (or the full model for fine-tuning and
@@ -2091,8 +2099,11 @@ class BaseSDTrainProcess(BaseTrainProcess):
                 print_acc("Merging network weights into full model for saving...")
 
                 self.network.merge_in(merge_weight=self.train_config.merge_network_on_save_strength)
-                # reset weights to zero
-                self.network.reset_weights()
+                # Restart the LoRA on the newly merged base weights.
+                restarted = self.network.reset_weights()
+                self.drop_optimizer_state(restarted)
+                if self.ema is not None:
+                    self.ema.reset_parameters(restarted)
                 self.network.is_merged_in = False
 
                 print_acc("Done merging network weights. Saving model...")
@@ -2412,7 +2423,7 @@ class BaseSDTrainProcess(BaseTrainProcess):
             if (self._resume_state is not None and self._resume_state.get("loss_watch") is not None
                     and not self.train_config.per_image_adaptive_lr_stats_only):
                 for ds in get_dataloader_datasets(dataloader):
-                    for file_item in getattr(ds, 'file_list', []):
+                    for file_item in retain_mutable_items(getattr(ds, 'file_list', [])):
                         file_item.loss_multiplier = self.loss_watch.multiplier(file_item.path)
             if self.accelerator.is_main_process:
                 self.recaption = RecaptionManager(
@@ -2435,7 +2446,7 @@ class BaseSDTrainProcess(BaseTrainProcess):
 
     def _recaption_items(self):
         from toolkit.recaption import group_file_items
-        return group_file_items(get_dataloader_datasets(self._recaption_dataloader))
+        return group_file_items(get_dataloader_datasets(self._recaption_dataloader), mutable=True)
 
     def _recaption_on_window(self):
         try:
@@ -5215,7 +5226,7 @@ class BaseSDTrainProcess(BaseTrainProcess):
                     # write any multiplier — training stays identical to the feature being off.
                     if not getattr(self.train_config, 'per_image_adaptive_lr_stats_only', False):
                         for ds in get_dataloader_datasets(dataloader):
-                            for file_item in getattr(ds, 'file_list', []):
+                            for file_item in retain_mutable_items(getattr(ds, 'file_list', [])):
                                 file_item.loss_multiplier = self.loss_watch.multiplier(file_item.path)
                     self._log_adaptive_lr_window(window_idx, dataloader)
                 self._recaption_poll()
