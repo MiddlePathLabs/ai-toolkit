@@ -623,6 +623,8 @@ export interface CaptionProcessConfig {
     vision_bf16?: boolean;
     video_fps?: number;
     system_prompt?: string;
+    caption_grounding?: boolean;
+    grounding_caption_extension?: string | null;
     // OpenAI-compatible API captioner
     api_base_url?: string;
     api_key?: string;

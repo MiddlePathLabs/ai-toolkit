@@ -43,7 +43,8 @@ type AdditionalSections =
   | 'face_id'
   | 'subject_mask'
   | 'body_shape'
-  | 'vae_anchor';
+  | 'vae_anchor'
+  | 'grounded_prompt';
 
 type ModelGroup = 'image' | 'instruction' | 'video' | 'experimental' | 'audio' | 'llm';
 
@@ -78,6 +79,17 @@ export interface SampleTags {
 
 export type GenerateModality = 'image' | 'video' | 'audio';
 
+// What the prompt box editor builds for an arch: Ideogram's structured caption, or a
+// grounded caption ({caption, masks}: caption words and their boxes).
+export type PromptBoxFormat = 'ideogram' | 'grounded';
+
+export const getPromptBoxFormat = (arch?: ModelArch | null): PromptBoxFormat | undefined => {
+  const sections = arch?.additionalSections || [];
+  if (sections.includes('grounded_prompt')) return 'grounded';
+  if (sections.includes('ideogram_4_prompt')) return 'ideogram';
+  return undefined;
+};
+
 // Per-arch overrides for the Generate page. Everything it needs is derived
 // from the training entry (name_or_path / quantize defaults, video/audio
 // group, ctrl_img section); set these only where the derivation is wrong.
@@ -100,6 +112,8 @@ export interface GenerateDefaults {
   sizeLocked: boolean;
   /** structured prompt fields (audio models): the prompt is their tagged form */
   sampleTags?: SampleTags;
+  /** prompts with boxes: the format the prompt box editor builds */
+  promptBoxFormat?: PromptBoxFormat;
 }
 
 export type ModelRole = 'raw' | 'turbo' | 'edit' | 'ref2va' | 'fast' | 'audio' | 'other';
@@ -267,5 +281,6 @@ export const getGenerateDefaults = (arch: ModelArch): GenerateDefaults => {
       gen.needsControlImage ?? (sections.includes('sample.ctrl_img') || sections.includes('sample.multi_ctrl_imgs')),
     sizeLocked: gen.sizeLocked ?? false,
     sampleTags: arch.sampleTags,
+    promptBoxFormat: getPromptBoxFormat(arch),
   };
 };

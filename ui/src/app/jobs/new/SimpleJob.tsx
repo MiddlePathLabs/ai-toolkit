@@ -7,6 +7,7 @@ import {
   jobTypeOptions,
   resumeModeOptions,
   SampleTags,
+  getPromptBoxFormat,
 } from './options';
 import { useModelArchs } from '@/extensions/modelArchs';
 import { defaultCompileOptions, defaultDatasetConfig } from './jobConfig';
@@ -87,6 +88,8 @@ export default function SimpleJob({
   const modelArch = useMemo(() => {
     return modelArchs.find(a => a.name === jobConfig.config.process[0].model.arch) as ModelArch;
   }, [modelArchs, jobConfig.config.process[0].model.arch]);
+  // archs whose prompts carry boxes get the prompt box editor
+  const promptBoxFormat = getPromptBoxFormat(modelArch);
 
   const jobType = useMemo(() => {
     return jobTypeOptions.find(j => j.value === jobConfig.config.process[0].type);
@@ -4049,7 +4052,7 @@ export default function SimpleJob({
                           </>
                         )}
 
-                        {modelArch?.additionalSections?.includes('ideogram_4_prompt') && (
+                        {promptBoxFormat && (
                           <div className="mt-2">
                             <button
                               type="button"
@@ -4062,6 +4065,7 @@ export default function SimpleJob({
                                     sample.height || sampleCfg.height,
                                   ),
                                   title: `Prompt #${i + 1}`,
+                                  format: promptBoxFormat,
                                   onApply: newPrompt =>
                                     setJobConfig(newPrompt, `config.process[0].sample.samples[${i}].prompt`),
                                 });

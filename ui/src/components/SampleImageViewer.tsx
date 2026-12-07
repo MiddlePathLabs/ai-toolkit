@@ -16,6 +16,7 @@ import BoundingBoxOverlay, { parseBoundingBoxes } from './BoundingBoxOverlay';
 import { buildSampleMatrix, getAdjacentSamplePath, getSampleItems, getSampleMetadata } from '@/utils/sampleImages';
 import SampleMetadataOverlay from './SampleMetadataOverlay';
 import type { SampleRow } from '@/utils/sampleImages';
+import { groundedEditableBoxes, parseGroundedCaption } from '@/helpers/groundedCaption';
 
 interface Props {
   imgPath: string | null; // current image path
@@ -175,10 +176,16 @@ export default function SampleImageViewer({
       ? withReadKey(`/api/audio/art/${encodeURIComponent(p)}`)
       : `/api/img/${encodeFilePathForUrl(p, 'thumb=1')}`;
 
-  // The sample's prompt is what generated it; if it's an Ideogram bbox-JSON we can
+  // The sample's prompt is what generated it; if it's an Ideogram bbox-JSON or a grounded caption we can
   // overlay the boxes on the generated image. Only on the main image (not controls).
   const boundingBoxes = useMemo(
-    () => (sampleItem?.prompt ? parseBoundingBoxes(sampleItem.prompt) : null),
+    () => {
+      if (!sampleItem?.prompt) return null;
+      const ideogram = parseBoundingBoxes(sampleItem.prompt);
+      if (ideogram) return ideogram;
+      const grounded = groundedEditableBoxes(parseGroundedCaption(sampleItem.prompt));
+      return grounded.length > 0 ? grounded : null;
+    },
     [sampleItem],
   );
   const canShowBoxes = Boolean(
