@@ -1,0 +1,1919 @@
+{
+  "schema_version": 1,
+  "about": "Training option help: one entry per config key the fork adds, plus the upstream keys most training configs set. Read by the UI option guide (ui/src/app/api/option-help) and checked against the config classes by testing/test_option_registry.py. Edit here; nothing else needs to change.",
+  "statuses": {
+    "recommended": "On by default in the fork, with the reason recorded in the evidence (commit, test or measurement).",
+    "measured": "Has a speed, memory or behaviour measurement in this fork; no quality A/B unless the evidence says so.",
+    "experimental": "Implemented and unit-tested; the effect on results is not yet shown.",
+    "standard": "No fork evidence needed or gathered: common upstream options, and fork diagnostics that do not change training."
+  },
+  "groups": [
+    {
+      "id": "speed",
+      "label": "Speed",
+      "description": "Seconds per step and wall-clock time."
+    },
+    {
+      "id": "compile",
+      "label": "Compile",
+      "description": "torch.compile paths and their guards."
+    },
+    {
+      "id": "memory",
+      "label": "Memory",
+      "description": "VRAM: quantization, offloading, checkpointing."
+    },
+    {
+      "id": "identity",
+      "label": "Identity / likeness",
+      "description": "Keeping the trained subject recognisable and separate from other people."
+    },
+    {
+      "id": "preservation",
+      "label": "Preservation",
+      "description": "Keeping what the base model already knows."
+    },
+    {
+      "id": "masks",
+      "label": "Masks",
+      "description": "Which pixels count in the loss, and how masks are checked."
+    },
+    {
+      "id": "timesteps",
+      "label": "Timesteps",
+      "description": "Which noise levels the training draws."
+    },
+    {
+      "id": "optimizer",
+      "label": "Optimizer / LR",
+      "description": "Optimizer choice, learning-rate control, noise injection."
+    },
+    {
+      "id": "network",
+      "label": "Network / adapter",
+      "description": "Adapter type and size."
+    },
+    {
+      "id": "data",
+      "label": "Data",
+      "description": "Dataset loading and image handling."
+    },
+    {
+      "id": "diagnostics",
+      "label": "Diagnostics",
+      "description": "Logging and probes; they do not change training."
+    }
+  ],
+  "options": [
+    {
+      "path": "train.background_kept",
+      "group": "speed",
+      "owner": "toolkit.config_modules:TrainConfig",
+      "attr": "background_kept",
+      "type": "float | null",
+      "range": "(0, 1); unset or 1 = off",
+      "default": null,
+      "models": [
+        "krea2"
+      ],
+      "origin": "fork",
+      "what": "Background token thinning: each step runs every subject token (plus a 2-token ring) and only this random share of the background tokens.",
+      "when": "Masked Krea 2 portrait training at batch 1 where step time matters. 0.25 is the tested value. Leave it off for runs you want to compare against older ones until the identity A/B is done.",
+      "requires": [
+        "subject_mask.enabled = true, or datasets[].mask_path / alpha_mask",
+        "train.batch_size = 1"
+      ],
+      "conflicts": [
+        {
+          "path": "identity_isolation.preset",
+          "note": "any active isolation (a preset other than off, or an explicitly enabled component) is refused"
+        },
+        {
+          "path": "depth_consistency.loss_weight",
+          "note": "perceptual anchors (depth, normal, body proportion, face_id, body shape, VAE anchor) decode the full prediction and are refused"
+        },
+        {
+          "path": "face_id.identity_loss_weight",
+          "note": "perceptual anchor; refused"
+        },
+        {
+          "path": "train.inverted_mask_prior"
+        },
+        {
+          "note": "train.do_cfg, match_noise_norm, correct_pred_norm, train_turbo, loss_type mean_flow, timestep_type next_sample, diffusion feature extractor, guided loss, D-OPSD, edit / reference training"
+        }
+      ],
+      "status": "experimental",
+      "evidence": [
+        {
+          "kind": "commit",
+          "ref": "c5f3240c",
+          "note": "port of Fizgig background thinning; fail-closed allowlist in SDTrainer._bind_background_keep"
+        },
+        {
+          "kind": "commit",
+          "ref": "16710f6e",
+          "note": "prior and blank-prompt / DOP preservation passes reuse the step's kept tokens"
+        },
+        {
+          "kind": "test",
+          "ref": "testing/test_token_thinning.py",
+          "note": "thinned vs masked-full equality on a tiny DiT"
+        },
+        {
+          "kind": "measurement",
+          "note": "Measured: about 30% less time per step on Krea 2 in a short smoke test at 0.25, with or without blank-prompt preservation. Experimental: likeness not yet validated."
+        }
+      ]
+    },
+    {
+      "path": "train.background_kept_reweight",
+      "group": "speed",
+      "owner": "toolkit.config_modules:TrainConfig",
+      "attr": "background_kept_reweight",
+      "type": "bool",
+      "default": true,
+      "models": [
+        "krea2"
+      ],
+      "origin": "fork",
+      "what": "Weights each kept background token by 1/share, so the loss matches the unthinned run in expectation.",
+      "when": "Keep true. Set false only to imitate Fizgig, where the background counts at about its kept share (less background pull).",
+      "requires": [
+        "train.background_kept"
+      ],
+      "conflicts": [],
+      "status": "experimental",
+      "evidence": [
+        {
+          "kind": "commit",
+          "ref": "c5f3240c"
+        }
+      ]
+    },
+    {
+      "path": "train.gradient_checkpointing_skip_blocks",
+      "group": "speed",
+      "owner": "toolkit.config_modules:TrainConfig",
+      "attr": "gradient_checkpointing_skip_blocks",
+      "type": "int",
+      "range": ">= 0",
+      "default": 0,
+      "models": [
+        "krea2",
+        "minimax_h3"
+      ],
+      "origin": "fork",
+      "what": "Partial gradient checkpointing: the last N transformer blocks keep their activations instead of recomputing them in backward. Same gradients, faster steps, more VRAM.",
+      "when": "You have spare VRAM with gradient_checkpointing on. Raise N until memory is close to full.",
+      "requires": [
+        "train.gradient_checkpointing = true"
+      ],
+      "conflicts": [
+        {
+          "path": "model.layer_offloading"
+        }
+      ],
+      "status": "experimental",
+      "evidence": [
+        {
+          "kind": "commit",
+          "ref": "441b07c6"
+        },
+        {
+          "kind": "test",
+          "ref": "testing/test_gradient_checkpointing_skip_blocks.py"
+        }
+      ]
+    },
+    {
+      "path": "train.cache_text_embeddings",
+      "group": "speed",
+      "owner": "toolkit.config_modules:TrainConfig",
+      "attr": "cache_text_embeddings",
+      "type": "bool",
+      "default": false,
+      "models": [
+        "*"
+      ],
+      "origin": "upstream",
+      "what": "Encodes every caption once and drops the text encoder from the training loop.",
+      "when": "Fixed captions (no caption dropout tricks that need live encoding). Saves VRAM and time.",
+      "conflicts": [
+        {
+          "note": "admission: all datasets must agree once it is on at process level"
+        }
+      ],
+      "status": "standard",
+      "evidence": []
+    },
+    {
+      "path": "datasets.cache_latents_to_disk",
+      "group": "speed",
+      "owner": "toolkit.config_modules:DatasetConfig",
+      "attr": "cache_latents_to_disk",
+      "type": "bool",
+      "default": false,
+      "models": [
+        "*"
+      ],
+      "origin": "upstream",
+      "what": "Encodes each image through the VAE once and keeps the latents on disk.",
+      "when": "Almost always for image LoRAs without random crop/scale. The in-memory cache (cache_latents) also works since the DTO deepcopy fix.",
+      "conflicts": [],
+      "status": "standard",
+      "evidence": [
+        {
+          "kind": "commit",
+          "ref": "4d6e502b",
+          "note": "fixed an in-memory latent cache crash"
+        }
+      ]
+    },
+    {
+      "path": "share.enabled",
+      "group": "speed",
+      "owner": "toolkit.config_modules:ShareConfig",
+      "attr": "enabled",
+      "type": "bool",
+      "default": false,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Two-GPU training share: a helper GPU trains part of each round on its own LoRA copy and the lead merges the weight deltas.",
+      "when": "A second GPU is idle and the run is long enough for the round overhead to pay off.",
+      "requires": [
+        "train.batch_size = 1",
+        "gradient accumulation 1",
+        "no datasets_reg"
+      ],
+      "conflicts": [
+        {
+          "path": "train.ema_config.use_ema",
+          "note": "EMA must be off"
+        }
+      ],
+      "status": "experimental",
+      "evidence": [
+        {
+          "kind": "doc",
+          "ref": "docs/training_share.md"
+        }
+      ]
+    },
+    {
+      "path": "share.frac",
+      "group": "speed",
+      "owner": "toolkit.config_modules:ShareConfig",
+      "attr": "frac",
+      "type": "float",
+      "range": "(0, 1)",
+      "default": 0.5,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "The helper's share of the dataset items each round.",
+      "when": "Match it to the speed ratio of the two cards, or turn on share.adaptive.",
+      "requires": [
+        "share.enabled"
+      ],
+      "conflicts": [],
+      "status": "experimental",
+      "evidence": [
+        {
+          "kind": "doc",
+          "ref": "docs/training_share.md"
+        }
+      ]
+    },
+    {
+      "path": "share.adaptive",
+      "group": "speed",
+      "owner": "toolkit.config_modules:ShareConfig",
+      "attr": "adaptive",
+      "type": "bool",
+      "default": false,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "The lead re-measures both sides' step time each round and moves frac toward equal wall-clock, within +/-0.15 of the configured frac.",
+      "when": "The two GPUs differ in speed.",
+      "requires": [
+        "share.enabled"
+      ],
+      "conflicts": [],
+      "status": "experimental",
+      "evidence": [
+        {
+          "kind": "doc",
+          "ref": "docs/training_share.md"
+        }
+      ]
+    },
+    {
+      "path": "share.catch_up",
+      "group": "speed",
+      "owner": "toolkit.config_modules:ShareConfig",
+      "attr": "catch_up",
+      "type": "bool",
+      "default": true,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "A late helper delta no longer kills the run: the lead absorbs the helper's items into its next round.",
+      "when": "Keep true. False restores fail-fast behaviour.",
+      "requires": [
+        "share.enabled"
+      ],
+      "conflicts": [],
+      "status": "experimental",
+      "evidence": [
+        {
+          "kind": "doc",
+          "ref": "docs/training_share.md"
+        }
+      ]
+    },
+    {
+      "path": "model.inference_lora_path",
+      "group": "speed",
+      "owner": "toolkit.config_modules:ModelConfig",
+      "attr": "inference_lora_path",
+      "type": "path | null",
+      "default": null,
+      "models": [
+        "krea2"
+      ],
+      "origin": "fork",
+      "what": "A LoRA that stays dormant during training and is switched on only for preview sampling (e.g. a Turbo distill LoRA for 8-step previews).",
+      "when": "Fast previews on the raw model: pair it with sample_steps 8 and guidance 1. A local path or a Hub path owner/repo/file.",
+      "conflicts": [
+        {
+          "note": "model.assistant_lora_path: they share one adapter slot; refused at load and by admission"
+        }
+      ],
+      "status": "experimental",
+      "evidence": [
+        {
+          "kind": "code",
+          "ref": "extensions_built_in/diffusion_models/krea2/krea2.py load_inference_adapter"
+        }
+      ]
+    },
+    {
+      "path": "model.compile",
+      "group": "compile",
+      "owner": "toolkit.config_modules:ModelConfig",
+      "attr": "compile",
+      "type": "bool",
+      "default": false,
+      "models": [
+        "*"
+      ],
+      "origin": "upstream",
+      "what": "torch.compile the transformer.",
+      "when": "Runs longer than a few hundred steps, where the first-step compile time is repaid. On Krea 2 it also switches on per-block compile under checkpointing (see block_compile).",
+      "model_notes": {
+        "krea2": "compile: true selects the measured fast path: block_compile and block_compile_with_checkpointing default to true."
+      },
+      "conflicts": [],
+      "status": "measured",
+      "evidence": [
+        {
+          "kind": "code",
+          "ref": "toolkit/config_modules.py ModelConfig (Krea 2 compile default)"
+        },
+        {
+          "kind": "measurement",
+          "note": "Per the ModelConfig comment: whole-model compile measured about no gain on this fork's stack; the block path under checkpointing was validated with native ConvRot8."
+        }
+      ]
+    },
+    {
+      "path": "model.block_compile",
+      "group": "compile",
+      "owner": "toolkit.config_modules:ModelConfig",
+      "attr": "block_compile",
+      "type": "bool",
+      "default": false,
+      "effective_defaults": [
+        {
+          "when": {
+            "arch": "krea2",
+            "compile": true
+          },
+          "value": true
+        }
+      ],
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Compiles each transformer block on its own instead of the whole model.",
+      "when": "Krea 2: on by default with compile. Whole-model compile measured about no gain on this fork's stack.",
+      "requires": [
+        "model.compile = true"
+      ],
+      "conflicts": [],
+      "status": "recommended",
+      "evidence": [
+        {
+          "kind": "code",
+          "ref": "toolkit/config_modules.py ModelConfig (Krea 2 compile default)"
+        },
+        {
+          "kind": "measurement",
+          "note": "Per the ModelConfig comment: whole-model compile measured about no gain on this fork's stack; the block path under checkpointing was validated with native ConvRot8."
+        }
+      ]
+    },
+    {
+      "path": "model.block_compile_with_checkpointing",
+      "group": "compile",
+      "owner": "toolkit.config_modules:ModelConfig",
+      "attr": "block_compile_with_checkpointing",
+      "type": "bool",
+      "default": false,
+      "effective_defaults": [
+        {
+          "when": {
+            "arch": "krea2",
+            "compile": true
+          },
+          "value": true
+        }
+      ],
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Lets the per-block compile path run under gradient checkpointing.",
+      "when": "Krea 2 with native ConvRot8: on by default with compile. Set it false (or block_compile false) when you need w8a8 or comfy_kitchen.",
+      "requires": [
+        "model.compile = true",
+        "model.block_compile = true"
+      ],
+      "conflicts": [
+        {
+          "path": "model.convrot8_backward",
+          "note": "w8a8 segfaults (exit 139) under checkpointed block compile; refused at startup"
+        },
+        {
+          "path": "model.convrot8_backend",
+          "note": "comfy_kitchen raises CheckpointError at the first backward; refused at startup"
+        }
+      ],
+      "status": "recommended",
+      "evidence": [
+        {
+          "kind": "code",
+          "ref": "toolkit/config_modules.py validate_block_compile_under_checkpointing"
+        },
+        {
+          "kind": "measurement",
+          "note": "Per the ModelConfig comment: whole-model compile measured about no gain on this fork's stack; the block path under checkpointing was validated with native ConvRot8."
+        }
+      ]
+    },
+    {
+      "path": "model.compile_dynamic",
+      "group": "compile",
+      "owner": "toolkit.config_modules:ModelConfig",
+      "attr": "compile_dynamic",
+      "type": "true | false | \"seq\"",
+      "default": true,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Which tensor sizes torch.compile treats as dynamic. true: all. false: none (recompiles per bucket size). \"seq\": static except the sequence axis.",
+      "when": "Leave true. false recompiles on every new size, so move off it. \"seq\" works but measured no faster than true on Krea 2.",
+      "conflicts": [],
+      "status": "measured",
+      "evidence": [
+        {
+          "kind": "commit",
+          "ref": "cadcaacf",
+          "note": "seq compile hint (toolkit/util/compile_hints.py)"
+        },
+        {
+          "kind": "measurement",
+          "note": "Measured on Krea 2 in a short smoke test with several bucket sizes: \"seq\" and true compile the same number of graphs and run at the same warm speed; false recompiles per size and takes much longer to warm up."
+        },
+        {
+          "kind": "test",
+          "ref": "testing/test_compile_hints.py"
+        }
+      ]
+    },
+    {
+      "path": "model.compile_mode",
+      "group": "compile",
+      "owner": "toolkit.config_modules:ModelConfig",
+      "attr": "compile_mode",
+      "type": "enum",
+      "range": "default, lite, reduce-overhead, max-autotune, max-autotune-no-cudagraphs",
+      "default": "default",
+      "models": [
+        "*"
+      ],
+      "origin": "upstream",
+      "what": "torch.compile mode.",
+      "when": "Keep default; the other modes are untested in this fork.",
+      "conflicts": [],
+      "status": "standard",
+      "evidence": []
+    },
+    {
+      "path": "model.compile_fullgraph",
+      "group": "compile",
+      "owner": "toolkit.config_modules:ModelConfig",
+      "attr": "compile_fullgraph",
+      "type": "bool",
+      "default": false,
+      "models": [
+        "*"
+      ],
+      "origin": "upstream",
+      "what": "Ask torch.compile for a single graph with no Python fallbacks.",
+      "when": "Keep false.",
+      "conflicts": [],
+      "status": "standard",
+      "evidence": []
+    },
+    {
+      "path": "model.quantize",
+      "group": "memory",
+      "owner": "toolkit.config_modules:ModelConfig",
+      "attr": "quantize",
+      "type": "bool",
+      "default": false,
+      "models": [
+        "*"
+      ],
+      "origin": "upstream",
+      "what": "Quantize the frozen transformer weights (type from qtype).",
+      "when": "The model does not fit in VRAM at bf16, which is the usual case for Krea 2.",
+      "conflicts": [],
+      "status": "standard",
+      "evidence": []
+    },
+    {
+      "path": "model.qtype",
+      "group": "memory",
+      "owner": "toolkit.config_modules:ModelConfig",
+      "attr": "qtype",
+      "type": "string",
+      "range": "qfloat8, convrot8, float8, ...",
+      "default": "qfloat8",
+      "models": [
+        "*"
+      ],
+      "origin": "upstream",
+      "what": "Weight format for the quantized transformer. convrot8 is the fork's int8 rotation format.",
+      "when": "Krea 2: convrot8 is needed for the w8a8 backward and comfy_kitchen backends.",
+      "conflicts": [],
+      "status": "standard",
+      "evidence": []
+    },
+    {
+      "path": "model.quantize_te",
+      "group": "memory",
+      "owner": "toolkit.config_modules:ModelConfig",
+      "attr": "quantize_te",
+      "type": "bool",
+      "default": false,
+      "effective_defaults": [
+        {
+          "when": {
+            "quantize": true
+          },
+          "value": true
+        }
+      ],
+      "models": [
+        "*"
+      ],
+      "origin": "upstream",
+      "what": "Quantize the text encoder. Follows model.quantize when unset.",
+      "when": "Turn off only if captions look mis-encoded; with cache_text_embeddings the encoder leaves VRAM anyway.",
+      "conflicts": [],
+      "status": "standard",
+      "evidence": []
+    },
+    {
+      "path": "model.convrot8_backend",
+      "group": "memory",
+      "owner": "toolkit.config_modules:ModelConfig",
+      "attr": "convrot8_backend",
+      "type": "enum",
+      "range": "native, comfy_kitchen",
+      "default": "native",
+      "models": [
+        "krea2"
+      ],
+      "origin": "fork",
+      "what": "Kernel backend for ConvRot8 forward.",
+      "when": "Keep native. comfy_kitchen is experimental.",
+      "requires": [
+        "model.qtype = convrot8 (for comfy_kitchen)"
+      ],
+      "conflicts": [
+        {
+          "path": "model.block_compile_with_checkpointing",
+          "note": "comfy_kitchen is refused there"
+        }
+      ],
+      "status": "experimental",
+      "evidence": [
+        {
+          "kind": "code",
+          "ref": "toolkit/config_modules.py ModelConfig"
+        }
+      ]
+    },
+    {
+      "path": "model.convrot8_backend_strict",
+      "group": "memory",
+      "owner": "toolkit.config_modules:ModelConfig",
+      "attr": "convrot8_backend_strict",
+      "type": "bool",
+      "default": false,
+      "models": [
+        "krea2"
+      ],
+      "origin": "fork",
+      "what": "Strict mode for the comfy_kitchen ConvRot8 backend (passed to configure_krea_convrot8).",
+      "when": "Only while testing comfy_kitchen.",
+      "requires": [
+        "model.convrot8_backend = comfy_kitchen"
+      ],
+      "conflicts": [],
+      "status": "experimental",
+      "evidence": [
+        {
+          "kind": "code",
+          "ref": "toolkit/util/convrot_kitchen.py configure_krea_convrot8"
+        }
+      ]
+    },
+    {
+      "path": "model.convrot8_backward",
+      "group": "memory",
+      "owner": "toolkit.config_modules:ModelConfig",
+      "attr": "convrot8_backward",
+      "type": "enum",
+      "range": "native, w8a8",
+      "default": "native",
+      "models": [
+        "krea2"
+      ],
+      "origin": "fork",
+      "what": "Backward pass through ConvRot8 layers. w8a8 runs the input-gradient matmul in int8.",
+      "when": "Experimental. Needs block_compile_with_checkpointing off (or no checkpointing), which costs more than w8a8 saves on most setups.",
+      "requires": [
+        "model.qtype = convrot8"
+      ],
+      "conflicts": [
+        {
+          "path": "model.block_compile_with_checkpointing",
+          "note": "segfault; refused at startup. On Krea 2 with compile: true, set block_compile_with_checkpointing: false explicitly."
+        }
+      ],
+      "status": "experimental",
+      "evidence": [
+        {
+          "kind": "code",
+          "ref": "toolkit/config_modules.py validate_block_compile_under_checkpointing"
+        }
+      ]
+    },
+    {
+      "path": "model.low_vram",
+      "group": "memory",
+      "owner": "toolkit.config_modules:ModelConfig",
+      "attr": "low_vram",
+      "type": "bool",
+      "default": false,
+      "models": [
+        "*"
+      ],
+      "origin": "upstream",
+      "what": "Keeps parts of the model on CPU while loading and quantizing.",
+      "when": "Loading runs out of VRAM. Slower setup.",
+      "conflicts": [],
+      "status": "standard",
+      "evidence": []
+    },
+    {
+      "path": "model.layer_offloading",
+      "group": "memory",
+      "owner": "toolkit.config_modules:ModelConfig",
+      "attr": "layer_offloading",
+      "type": "bool",
+      "default": false,
+      "models": [
+        "*"
+      ],
+      "origin": "upstream",
+      "what": "Streams transformer layers between CPU and GPU during the step.",
+      "when": "Training does not fit even quantized. Much slower steps.",
+      "conflicts": [
+        {
+          "path": "train.gradient_checkpointing_skip_blocks"
+        }
+      ],
+      "status": "standard",
+      "evidence": []
+    },
+    {
+      "path": "train.gradient_checkpointing",
+      "group": "memory",
+      "owner": "toolkit.config_modules:TrainConfig",
+      "attr": "gradient_checkpointing",
+      "type": "bool",
+      "default": true,
+      "models": [
+        "*"
+      ],
+      "origin": "upstream",
+      "what": "Recompute activations in backward instead of storing them.",
+      "when": "Keep on for large models; use gradient_checkpointing_skip_blocks to spend spare VRAM on speed.",
+      "conflicts": [],
+      "status": "standard",
+      "evidence": []
+    },
+    {
+      "path": "identity_isolation.preset",
+      "group": "identity",
+      "owner": "toolkit.identity_isolation:IsolationConfig",
+      "attr": "preset",
+      "type": "enum",
+      "range": "off, dop_only, full",
+      "default": "off",
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Identity isolation: fused trigger captions, multi-subject composites and DOP preservation against identity bleed. dop_only turns on the DOP part; full turns on all three.",
+      "when": "Training one or more people who must not leak into strangers or each other. dop_only is the cheaper first try.",
+      "conflicts": [
+        {
+          "path": "train.background_kept",
+          "note": "background thinning refuses isolation"
+        }
+      ],
+      "status": "experimental",
+      "evidence": [
+        {
+          "kind": "doc",
+          "ref": "docs/identity_isolation.md"
+        },
+        {
+          "kind": "doc",
+          "ref": "docs/identity_isolation_experiments.md",
+          "note": "the protocol says effectiveness is unproven until the prespecified arms are run"
+        }
+      ]
+    },
+    {
+      "path": "identity_isolation.dop_weight",
+      "group": "identity",
+      "owner": "toolkit.identity_isolation:IsolationConfig",
+      "attr": "dop_weight",
+      "type": "float",
+      "range": "> 0",
+      "default": 1.0,
+      "effective_defaults": [
+        {
+          "when": {
+            "preset": "full"
+          },
+          "value": 2.0
+        }
+      ],
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Weight of the isolation DOP preservation loss.",
+      "when": "Raise it if strangers start to look like the subject; lower it if likeness drops.",
+      "requires": [
+        "identity_isolation.preset != off"
+      ],
+      "conflicts": [
+        {
+          "path": "train.diff_output_preservation_multiplier",
+          "note": "if set, it must equal dop_weight; isolation writes dop_weight into it otherwise"
+        }
+      ],
+      "status": "experimental",
+      "evidence": [
+        {
+          "kind": "doc",
+          "ref": "docs/identity_isolation.md"
+        }
+      ]
+    },
+    {
+      "path": "identity_isolation.dop_interval",
+      "group": "identity",
+      "owner": "toolkit.identity_isolation:IsolationConfig",
+      "attr": "dop_interval",
+      "type": "int",
+      "default": 1,
+      "effective_defaults": [
+        {
+          "when": {
+            "preset": "full"
+          },
+          "value": 2
+        }
+      ],
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Run the isolation DOP pass every N steps.",
+      "when": "2 halves the extra pass cost.",
+      "requires": [
+        "identity_isolation.preset != off"
+      ],
+      "conflicts": [],
+      "status": "experimental",
+      "evidence": [
+        {
+          "kind": "doc",
+          "ref": "docs/identity_isolation.md"
+        }
+      ]
+    },
+    {
+      "path": "identity_isolation.balance_subjects",
+      "group": "identity",
+      "owner": "toolkit.identity_isolation:IsolationConfig",
+      "attr": "balance_subjects",
+      "type": "bool",
+      "default": false,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Approximate repeats so each subject's original images are seen about equally often (max count / count, rounded); composites are not repeated.",
+      "when": "Several subjects with uneven datasets.",
+      "conflicts": [],
+      "status": "experimental",
+      "evidence": [
+        {
+          "kind": "doc",
+          "ref": "docs/identity_isolation_reference.md",
+          "note": "subject balancing row"
+        }
+      ]
+    },
+    {
+      "path": "identity_isolation.composite_count",
+      "group": "identity",
+      "owner": "toolkit.identity_isolation:IsolationConfig",
+      "attr": "composite_count",
+      "type": "int",
+      "default": 16,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Number of stranger composites (subject beside generated strangers) to build and cache.",
+      "when": "Only with the full preset or composites: true. Person classes only.",
+      "conflicts": [],
+      "status": "experimental",
+      "evidence": [
+        {
+          "kind": "doc",
+          "ref": "docs/identity_isolation.md"
+        }
+      ]
+    },
+    {
+      "path": "identity_isolation.composite_lr_multiplier",
+      "group": "identity",
+      "owner": "toolkit.identity_isolation:IsolationConfig",
+      "attr": "composite_lr_multiplier",
+      "type": "float",
+      "default": 2.0,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "LR multiplier for optimizer windows that train on composite images (each window must be all-composite or all-normal).",
+      "when": "Only with composites. Values other than 1 need gradient_accumulation 1, pool_datasets false, and buckets (or batch_size 1).",
+      "conflicts": [],
+      "status": "experimental",
+      "evidence": [
+        {
+          "kind": "code",
+          "ref": "toolkit/identity_isolation_training.py isolation_lr_multiplier"
+        },
+        {
+          "kind": "doc",
+          "ref": "docs/identity_isolation.md"
+        }
+      ]
+    },
+    {
+      "path": "face_id.identity_loss_weight",
+      "group": "identity",
+      "owner": "toolkit.config_modules:FaceIDConfig",
+      "attr": "identity_loss_weight",
+      "type": "float",
+      "default": 0.0,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "ArcFace identity loss on the decoded prediction against the training faces. 0 = off.",
+      "when": "Likeness is weak and you can afford a VAE decode per step.",
+      "conflicts": [
+        {
+          "path": "train.background_kept",
+          "note": "perceptual anchors are refused with thinning"
+        }
+      ],
+      "status": "experimental",
+      "evidence": []
+    },
+    {
+      "path": "subject_mask.subject_identity_dataset",
+      "group": "identity",
+      "owner": "toolkit.config_modules:SubjectMaskConfig",
+      "attr": "subject_identity_dataset",
+      "type": "path | null",
+      "default": null,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Solo-subject dataset whose faces define the reference identity; in multi-person images the matched person becomes subject_person, everyone else others_person.",
+      "when": "Datasets with group photos where only one person is the subject.",
+      "requires": [
+        "subject_mask.enabled"
+      ],
+      "conflicts": [],
+      "status": "experimental",
+      "evidence": []
+    },
+    {
+      "path": "subject_mask.match_threshold",
+      "group": "identity",
+      "owner": "toolkit.config_modules:SubjectMaskConfig",
+      "attr": "match_threshold",
+      "type": "float",
+      "default": 0.4,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Minimum ArcFace cosine for a face to count as the subject.",
+      "when": "Lower it if the subject is often unmatched (check save_debug_previews).",
+      "requires": [
+        "subject_mask.subject_identity_dataset"
+      ],
+      "conflicts": [],
+      "status": "experimental",
+      "evidence": []
+    },
+    {
+      "path": "subject_mask.match_margin",
+      "group": "identity",
+      "owner": "toolkit.config_modules:SubjectMaskConfig",
+      "attr": "match_margin",
+      "type": "float",
+      "default": 0.1,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "How far the best face must beat the runner-up to be the subject.",
+      "when": "Raise it if look-alikes get matched.",
+      "requires": [
+        "subject_mask.subject_identity_dataset"
+      ],
+      "conflicts": [],
+      "status": "experimental",
+      "evidence": []
+    },
+    {
+      "path": "subject_mask.subject_person_loss_weight",
+      "group": "identity",
+      "owner": "toolkit.config_modules:SubjectMaskConfig",
+      "attr": "subject_person_loss_weight",
+      "type": "float | null",
+      "default": null,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Loss weight on the matched subject's pixels. null = no reweighting. Can be set per dataset too.",
+      "when": "Group photos: keep the subject at full weight.",
+      "requires": [
+        "subject_mask.subject_identity_dataset (refused at startup without it)"
+      ],
+      "conflicts": [],
+      "status": "experimental",
+      "evidence": []
+    },
+    {
+      "path": "subject_mask.others_person_loss_weight",
+      "group": "identity",
+      "owner": "toolkit.config_modules:SubjectMaskConfig",
+      "attr": "others_person_loss_weight",
+      "type": "float | null",
+      "default": null,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Loss weight on other people in the picture. null = no reweighting. Can be set per dataset too.",
+      "when": "Group photos: a low weight (e.g. 0.1) keeps bystanders from pulling the identity.",
+      "requires": [
+        "subject_mask.subject_identity_dataset (refused at startup without it)"
+      ],
+      "conflicts": [],
+      "status": "experimental",
+      "evidence": []
+    },
+    {
+      "path": "train.diff_output_preservation",
+      "group": "preservation",
+      "owner": "toolkit.config_modules:TrainConfig",
+      "attr": "diff_output_preservation",
+      "type": "bool",
+      "default": false,
+      "models": [
+        "*"
+      ],
+      "origin": "upstream",
+      "what": "DOP: runs the caption with the trigger replaced by the class word and keeps the LoRA's output there close to the base model's.",
+      "when": "Person LoRAs where the class (\"woman\") drifts toward the subject. Costs an extra forward per step.",
+      "requires": [
+        "train.diff_output_preservation_class"
+      ],
+      "conflicts": [
+        {
+          "path": "train.blank_prompt_preservation",
+          "note": "admission: competing preservation modes, enable one"
+        }
+      ],
+      "status": "standard",
+      "evidence": []
+    },
+    {
+      "path": "train.diff_output_preservation_multiplier",
+      "group": "preservation",
+      "owner": "toolkit.config_modules:TrainConfig",
+      "attr": "diff_output_preservation_multiplier",
+      "type": "float",
+      "default": 1.0,
+      "models": [
+        "*"
+      ],
+      "origin": "upstream",
+      "what": "Weight of the DOP loss.",
+      "when": "Raise if the class word drifts; lower if likeness suffers.",
+      "requires": [
+        "train.diff_output_preservation"
+      ],
+      "conflicts": [],
+      "status": "standard",
+      "evidence": []
+    },
+    {
+      "path": "train.diff_output_preservation_class",
+      "group": "preservation",
+      "owner": "toolkit.config_modules:TrainConfig",
+      "attr": "diff_output_preservation_class",
+      "type": "string",
+      "default": "",
+      "models": [
+        "*"
+      ],
+      "origin": "upstream",
+      "what": "Word that replaces the trigger in the DOP pass, e.g. woman.",
+      "when": "Set whenever DOP is on.",
+      "conflicts": [],
+      "status": "standard",
+      "evidence": []
+    },
+    {
+      "path": "train.blank_prompt_preservation",
+      "group": "preservation",
+      "owner": "toolkit.config_modules:TrainConfig",
+      "attr": "blank_prompt_preservation",
+      "type": "bool",
+      "default": false,
+      "models": [
+        "*"
+      ],
+      "origin": "upstream",
+      "what": "Keeps the LoRA's output on an empty prompt close to the base model's.",
+      "when": "The LoRA leaks into unprompted generations. Adds an extra forward pass, so expect roughly double the step time.",
+      "conflicts": [
+        {
+          "path": "train.diff_output_preservation",
+          "note": "admission: competing preservation modes, enable one"
+        }
+      ],
+      "status": "standard",
+      "evidence": []
+    },
+    {
+      "path": "train.ema_config.use_ema",
+      "group": "preservation",
+      "owner": "toolkit.config_modules:EMAConfig",
+      "attr": "use_ema",
+      "type": "bool",
+      "default": false,
+      "models": [
+        "*"
+      ],
+      "origin": "upstream",
+      "what": "Keep an exponential moving average of the LoRA weights and save that.",
+      "when": "Noisy small datasets. Turn on ema_config.save_raw_weights to get both for an A/B.",
+      "conflicts": [
+        {
+          "path": "share.enabled",
+          "note": "training share requires EMA off"
+        }
+      ],
+      "status": "standard",
+      "evidence": []
+    },
+    {
+      "path": "train.ema_config.ema_decay",
+      "group": "preservation",
+      "owner": "toolkit.config_modules:EMAConfig",
+      "attr": "ema_decay",
+      "type": "float",
+      "default": 0.999,
+      "models": [
+        "*"
+      ],
+      "origin": "upstream",
+      "what": "EMA decay per step.",
+      "when": "0.999 averages over ~1000 steps, too slow for a short LoRA run; 0.98-0.99 suits runs of a few hundred to a few thousand steps.",
+      "conflicts": [],
+      "status": "standard",
+      "evidence": []
+    },
+    {
+      "path": "train.ema_config.save_raw_weights",
+      "group": "preservation",
+      "owner": "toolkit.config_modules:EMAConfig",
+      "attr": "save_raw_weights",
+      "type": "bool",
+      "default": false,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Also writes the raw (non-EMA) weights next to every EMA checkpoint as RAW_<name>.",
+      "when": "Whenever EMA is on and you want to compare EMA vs raw from one run.",
+      "requires": [
+        "train.ema_config.use_ema"
+      ],
+      "conflicts": [],
+      "status": "standard",
+      "evidence": []
+    },
+    {
+      "path": "depth_consistency.loss_weight",
+      "group": "preservation",
+      "owner": "toolkit.config_modules:DepthConsistencyConfig",
+      "attr": "loss_weight",
+      "type": "float",
+      "default": 0.0,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Depth-Anything-V2 anchor: matches the depth of the decoded prediction to the training image. 0 = off.",
+      "when": "Body shape or pose drifts. Adds a decode and a depth pass to depth-contributing steps.",
+      "conflicts": [
+        {
+          "path": "train.background_kept",
+          "note": "perceptual anchors are refused with thinning"
+        }
+      ],
+      "status": "experimental",
+      "evidence": []
+    },
+    {
+      "path": "train.loss_split",
+      "group": "preservation",
+      "owner": "toolkit.config_modules:TrainConfig",
+      "attr": "loss_split",
+      "type": "null | \"diffusion_depth\"",
+      "default": null,
+      "default_note": "key absent = Auto (alternate when the depth anchor is on); explicit null = off; \"diffusion_depth\" = force alternation",
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Alternates optimizer steps between the diffusion loss and the depth anchor instead of summing them every step.",
+      "when": "Only matters with depth_consistency.loss_weight > 0. Leave the key out (Auto) unless you are comparing the two schedules. Note: writing null in the config turns it off, which is not the same as leaving it out.",
+      "requires": [
+        "depth_consistency.loss_weight > 0"
+      ],
+      "conflicts": [],
+      "status": "experimental",
+      "evidence": []
+    },
+    {
+      "path": "subject_mask.enabled",
+      "group": "masks",
+      "owner": "toolkit.config_modules:SubjectMaskConfig",
+      "attr": "enabled",
+      "type": "bool",
+      "default": false,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Auto person / body / clothing masks (YOLO + SAM 2 + SegFormer), cached once before training.",
+      "when": "You want region loss weights, identity matching or background thinning without hand-made masks. Image models only.",
+      "conflicts": [
+        {
+          "note": "4D image latents only; refused for video jobs"
+        }
+      ],
+      "status": "experimental",
+      "evidence": []
+    },
+    {
+      "path": "subject_mask.background_loss_weight",
+      "group": "masks",
+      "owner": "toolkit.config_modules:SubjectMaskConfig",
+      "attr": "background_loss_weight",
+      "type": "float | null",
+      "default": null,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Loss weight on pixels outside every person. null = no reweighting. Per-dataset override available.",
+      "when": "The LoRA learns the backgrounds of the training set. Not needed for background_kept (it reweights on its own).",
+      "requires": [
+        "subject_mask.enabled"
+      ],
+      "conflicts": [],
+      "status": "experimental",
+      "evidence": []
+    },
+    {
+      "path": "subject_mask.body_loss_weight",
+      "group": "masks",
+      "owner": "toolkit.config_modules:SubjectMaskConfig",
+      "attr": "body_loss_weight",
+      "type": "float | null",
+      "default": null,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Loss weight on skin / body pixels. null = no reweighting.",
+      "when": "Push learning toward the body over clothing and background.",
+      "requires": [
+        "subject_mask.enabled"
+      ],
+      "conflicts": [],
+      "status": "experimental",
+      "evidence": []
+    },
+    {
+      "path": "subject_mask.clothing_loss_weight",
+      "group": "masks",
+      "owner": "toolkit.config_modules:SubjectMaskConfig",
+      "attr": "clothing_loss_weight",
+      "type": "float | null",
+      "default": null,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Loss weight on clothing pixels. null = no reweighting.",
+      "when": "The LoRA locks in the training set's outfits; lower this.",
+      "requires": [
+        "subject_mask.enabled"
+      ],
+      "conflicts": [],
+      "status": "experimental",
+      "evidence": []
+    },
+    {
+      "path": "subject_mask.sam_size",
+      "group": "masks",
+      "owner": "toolkit.config_modules:SubjectMaskConfig",
+      "attr": "sam_size",
+      "type": "string",
+      "range": "tiny, small, base_plus, large",
+      "default": "small",
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "SAM 2.1 model size used to cut the matched person out of a group picture.",
+      "when": "Larger is slower to cache; no quality comparison recorded.",
+      "conflicts": [],
+      "status": "experimental",
+      "evidence": [
+        {
+          "kind": "code",
+          "ref": "toolkit/subject_mask.py SAM_HF_IDS"
+        }
+      ]
+    },
+    {
+      "path": "subject_mask.save_debug_previews",
+      "group": "masks",
+      "owner": "toolkit.config_modules:SubjectMaskConfig",
+      "attr": "save_debug_previews",
+      "type": "bool",
+      "default": false,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Writes mask overlays for every cached image.",
+      "when": "First run on a new dataset, to check the masks.",
+      "conflicts": [],
+      "status": "standard",
+      "evidence": []
+    },
+    {
+      "path": "datasets.mask_min_cover",
+      "group": "masks",
+      "owner": "toolkit.config_modules:DatasetConfig",
+      "attr": "mask_min_cover",
+      "type": "float | null",
+      "range": "0-1; null = 0.01; 0 = check off",
+      "default": null,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Masks whose mean brightness is below this are rejected at dataset build; that picture trains unmasked and the log says why.",
+      "when": "The check is on by default. Lower it for thin subjects whose masks are legitimately small; 0 turns it off.",
+      "conflicts": [],
+      "status": "recommended",
+      "evidence": [
+        {
+          "kind": "commit",
+          "ref": "892c70f2",
+          "note": "mask checks (toolkit/mask_checks.py)"
+        },
+        {
+          "kind": "commit",
+          "ref": "593495d8",
+          "note": "mask_min_cover knob"
+        },
+        {
+          "kind": "test",
+          "ref": "testing/test_mask_checks.py"
+        }
+      ]
+    },
+    {
+      "path": "datasets.mask_path",
+      "group": "masks",
+      "owner": "toolkit.config_modules:DatasetConfig",
+      "attr": "mask_path",
+      "type": "path | null",
+      "default": null,
+      "models": [
+        "*"
+      ],
+      "origin": "upstream",
+      "what": "Folder of hand-made masks matching the images by name.",
+      "when": "You have exact masks. subject_mask makes them automatically otherwise.",
+      "conflicts": [],
+      "status": "standard",
+      "evidence": []
+    },
+    {
+      "path": "train.inverted_mask_prior",
+      "group": "masks",
+      "owner": "toolkit.config_modules:TrainConfig",
+      "attr": "inverted_mask_prior",
+      "type": "bool",
+      "default": false,
+      "models": [
+        "*"
+      ],
+      "origin": "upstream",
+      "what": "Outside the mask, train toward the base model's own prediction instead of the image.",
+      "when": "Masked training where the background should stay the model's.",
+      "conflicts": [
+        {
+          "path": "train.background_kept"
+        }
+      ],
+      "status": "standard",
+      "evidence": []
+    },
+    {
+      "path": "subject_mask.primary_only",
+      "group": "masks",
+      "owner": "toolkit.config_modules:SubjectMaskConfig",
+      "attr": "primary_only",
+      "type": "bool",
+      "default": true,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Keeps only the largest detected person box. Ignored when identity matching runs, which looks at every person.",
+      "when": "Leave true for single-subject sets.",
+      "requires": [
+        "subject_mask.enabled"
+      ],
+      "conflicts": [],
+      "status": "experimental",
+      "evidence": [
+        {
+          "kind": "code",
+          "ref": "toolkit/subject_mask.py _run_yolo"
+        }
+      ]
+    },
+    {
+      "path": "train.timestep_type",
+      "group": "timesteps",
+      "owner": "toolkit.config_modules:TrainConfig",
+      "attr": "timestep_type",
+      "type": "enum",
+      "range": "sigmoid, linear, shift, lognorm_blend, trunc_logit_normal, weighted, next_sample, one_step",
+      "default": "sigmoid",
+      "models": [
+        "*"
+      ],
+      "origin": "upstream",
+      "what": "How training noise levels are drawn.",
+      "when": "Picking Krea 2 in the job editor sets linear (ui.tsx model defaults); the code default is sigmoid. sigmoid ignores the scheduler shift (an unshifted logit-normal).",
+      "conflicts": [],
+      "status": "standard",
+      "evidence": [
+        {
+          "kind": "code",
+          "ref": "toolkit/samplers/custom_flowmatch_sampler.py (sigmoid branch)"
+        },
+        {
+          "kind": "code",
+          "ref": "extensions_built_in/diffusion_models/ui.tsx krea2 defaults"
+        }
+      ],
+      "model_notes": {
+        "krea2": "Editor default on Krea 2: linear. Code default: sigmoid."
+      }
+    },
+    {
+      "path": "train.low_noise_share",
+      "group": "timesteps",
+      "owner": "toolkit.config_modules:TrainConfig",
+      "attr": "low_noise_share",
+      "type": "float | null",
+      "range": "(0, 1), a fraction",
+      "default": null,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Fixes the share of training draws below sigma 0.5 by solving a training shift.",
+      "when": "You want more (detail) or fewer (composition) clean-end steps on a static-shift flowmatch model.",
+      "requires": [
+        "train.timestep_type = shift",
+        "train.noise_scheduler = flowmatch",
+        "content_or_style = balanced"
+      ],
+      "conflicts": [
+        {
+          "path": "train.low_noise_share_schedule",
+          "note": "use one or the other"
+        },
+        {
+          "note": "dynamic-shift schedulers, fixed-sigma (step-distilled) models, multistage models, narrowed min/max_denoising_steps, first_timestep_chance"
+        }
+      ],
+      "status": "experimental",
+      "evidence": [
+        {
+          "kind": "code",
+          "ref": "toolkit/low_noise_share.py bind_low_noise_share"
+        }
+      ]
+    },
+    {
+      "path": "train.low_noise_share_schedule",
+      "group": "timesteps",
+      "owner": "toolkit.config_modules:TrainConfig",
+      "attr": "low_noise_share_schedule",
+      "type": "string | null",
+      "range": "\"P\", \"A:N:B\", \"A:H:B:E\", \"A:H:B:E:R\", shares in percent",
+      "default": null,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Per-epoch share of draws below sigma 0.5 (Fizgig's clean-end schedule), e.g. \"11:7:40:8:3\": 11% for 7 epochs, slide to 40% by epoch 8, refresh epochs at half LR.",
+      "when": "Mainly MOSS-Image. Krea 2 jobs need timestep_type shift or trunc_logit_normal first; the default sigmoid and the editor's linear are refused.",
+      "requires": [
+        "train.timestep_type = shift or trunc_logit_normal",
+        "an optimizer with a per-step LR scale for the 5th number"
+      ],
+      "conflicts": [
+        {
+          "path": "train.low_noise_share",
+          "note": "use one or the other"
+        },
+        {
+          "path": "train.timestep_focus_prob",
+          "note": "must be 0"
+        },
+        {
+          "path": "train.content_or_style",
+          "note": "must be balanced"
+        },
+        {
+          "note": "narrowed min/max_denoising_steps, first_timestep_chance, multistage or fixed-sigma models"
+        }
+      ],
+      "status": "experimental",
+      "evidence": [
+        {
+          "kind": "commit",
+          "ref": "f9d1fd96"
+        },
+        {
+          "kind": "measurement",
+          "note": "Measured on MOSS-Image in a short smoke test: each epoch hit its planned share, refresh epochs ran at half LR, and the run trained and saved. Experimental: no quality A/B."
+        }
+      ]
+    },
+    {
+      "path": "train.timestep_focus_prob",
+      "group": "timesteps",
+      "owner": "toolkit.config_modules:TrainConfig",
+      "attr": "timestep_focus_prob",
+      "type": "float",
+      "range": "[0, 1]",
+      "default": 0.0,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "musubi-tuner timestep focus: with this probability a draw lands uniformly in [timestep_focus_min, timestep_focus_max) (default 0.4-0.8).",
+      "when": "Concentrate on mid-noise steps (composition and identity). musubi uses 0.5.",
+      "conflicts": [
+        {
+          "path": "train.low_noise_share_schedule"
+        }
+      ],
+      "status": "experimental",
+      "evidence": [
+        {
+          "kind": "code",
+          "ref": "toolkit/timestep_focus.py"
+        }
+      ]
+    },
+    {
+      "path": "train.content_or_style",
+      "group": "timesteps",
+      "owner": "toolkit.config_modules:TrainConfig",
+      "attr": "content_or_style",
+      "type": "enum",
+      "range": "balanced, content, style",
+      "default": "balanced",
+      "models": [
+        "*"
+      ],
+      "origin": "upstream",
+      "what": "Biases timestep draws toward high noise (content) or low noise (style).",
+      "when": "Keep balanced when any low_noise_share option is on.",
+      "conflicts": [
+        {
+          "path": "train.low_noise_share_schedule",
+          "note": "must be balanced"
+        }
+      ],
+      "status": "standard",
+      "evidence": []
+    },
+    {
+      "path": "train.optimizer",
+      "group": "optimizer",
+      "owner": "toolkit.config_modules:TrainConfig",
+      "attr": "optimizer",
+      "type": "string",
+      "range": "adamw, adamw8bit, rose, muon, came, adafactor, ...",
+      "default": "adamw",
+      "models": [
+        "*"
+      ],
+      "origin": "upstream",
+      "what": "Optimizer. The fork adds rose, muon and came.",
+      "when": "adamw / adamw8bit are the common choice; rose and muon are experimental here.",
+      "conflicts": [
+        {
+          "path": "train.low_noise_share_schedule",
+          "note": "refresh epochs need a per-step LR scale (AdamW, Rose, Muon tested)"
+        }
+      ],
+      "status": "standard",
+      "evidence": [
+        {
+          "kind": "commit",
+          "ref": "1c02e9c7",
+          "note": "CAME optimizer"
+        }
+      ]
+    },
+    {
+      "path": "train.lr",
+      "group": "optimizer",
+      "owner": "toolkit.config_modules:TrainConfig",
+      "attr": "lr",
+      "type": "float",
+      "default": 1e-06,
+      "models": [
+        "*"
+      ],
+      "origin": "upstream",
+      "what": "Base learning rate.",
+      "when": "Depends on the optimizer: Rose and Muon want different scales from AdamW. LoRA runs commonly sit between 1e-4 and 1e-3.",
+      "conflicts": [],
+      "status": "standard",
+      "evidence": []
+    },
+    {
+      "path": "train.max_grad_norm",
+      "group": "optimizer",
+      "owner": "toolkit.config_modules:TrainConfig",
+      "attr": "max_grad_norm",
+      "type": "float",
+      "default": 1.0,
+      "models": [
+        "*"
+      ],
+      "origin": "upstream",
+      "what": "Gradient clipping norm.",
+      "when": "Keep 1.0.",
+      "conflicts": [],
+      "status": "standard",
+      "evidence": []
+    },
+    {
+      "path": "train.per_image_adaptive_lr",
+      "group": "optimizer",
+      "owner": "toolkit.config_modules:TrainConfig",
+      "attr": "per_image_adaptive_lr",
+      "type": "bool",
+      "default": false,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Tracks each image's loss trend and throttles images that stay hard without improving (likely bad captions); gives healthy ones a small boost.",
+      "when": "Large or uncurated datasets. Run stats_only first to see what it would do.",
+      "conflicts": [
+        {
+          "note": "per_image_adaptive_lr_mode lr needs an optimizer with a per-step LR scale"
+        }
+      ],
+      "status": "experimental",
+      "evidence": [
+        {
+          "kind": "code",
+          "ref": "toolkit/loss_watch.py"
+        }
+      ]
+    },
+    {
+      "path": "train.per_image_adaptive_lr_warmup_windows",
+      "group": "optimizer",
+      "owner": "toolkit.config_modules:TrainConfig",
+      "attr": "per_image_adaptive_lr_warmup_windows",
+      "type": "int | null",
+      "default": null,
+      "default_note": "null = 2 windows (LossWatch default)",
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Windows of loss history the watcher needs before it acts.",
+      "when": "Lower it on short runs where two passes over the data eat most of the budget.",
+      "conflicts": [],
+      "status": "experimental",
+      "evidence": [
+        {
+          "kind": "code",
+          "ref": "toolkit/loss_watch.py"
+        }
+      ]
+    },
+    {
+      "path": "train.weight_noise.enabled",
+      "group": "optimizer",
+      "owner": "toolkit.config_modules:WeightNoiseConfig",
+      "attr": "enabled",
+      "type": "bool",
+      "default": false,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Adds noise to the trained weights each step (relative mode, sigma 0.0125 by default).",
+      "when": "Trying to flatten the minimum against overfitting. Unproven.",
+      "conflicts": [],
+      "status": "experimental",
+      "evidence": []
+    },
+    {
+      "path": "train.gradient_noise.enabled",
+      "group": "optimizer",
+      "owner": "toolkit.config_modules:GradientNoiseConfig",
+      "attr": "enabled",
+      "type": "bool",
+      "default": false,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Adds annealed noise to the gradients (Neelakantan schedule by default).",
+      "when": "Experiments against overfitting on tiny datasets. Unproven.",
+      "conflicts": [],
+      "status": "experimental",
+      "evidence": []
+    },
+    {
+      "path": "network.type",
+      "group": "network",
+      "owner": "toolkit.config_modules:NetworkConfig",
+      "attr": "type",
+      "type": "enum",
+      "range": "lora, lokr, loha, ...",
+      "default": "lora",
+      "models": [
+        "*"
+      ],
+      "origin": "upstream",
+      "what": "Adapter type.",
+      "when": "lora for most runs. lokr defaults to full rank (lokr_full_rank true), so linear/linear_alpha are ignored unless you turn that off.",
+      "conflicts": [],
+      "status": "standard",
+      "evidence": []
+    },
+    {
+      "path": "network.lokr_full_rank",
+      "group": "network",
+      "owner": "toolkit.config_modules:NetworkConfig",
+      "attr": "lokr_full_rank",
+      "type": "bool",
+      "default": true,
+      "models": [
+        "*"
+      ],
+      "origin": "upstream",
+      "what": "LoKr at full rank: linear, linear_alpha, conv and conv_alpha are overridden to a huge value.",
+      "when": "Set false to make network.linear take effect on a LoKr.",
+      "requires": [
+        "network.type = lokr"
+      ],
+      "conflicts": [],
+      "status": "standard",
+      "evidence": []
+    },
+    {
+      "path": "network.lokr_factor",
+      "group": "network",
+      "owner": "toolkit.config_modules:NetworkConfig",
+      "attr": "lokr_factor",
+      "type": "int",
+      "default": -1,
+      "models": [
+        "*"
+      ],
+      "origin": "upstream",
+      "what": "Kronecker factor for LoKr; -1 picks it automatically.",
+      "when": "-1 (auto) is the usual choice; 8 is a common manual value.",
+      "requires": [
+        "network.type = lokr"
+      ],
+      "conflicts": [],
+      "status": "standard",
+      "evidence": []
+    },
+    {
+      "path": "datasets.color_fix",
+      "group": "data",
+      "owner": "toolkit.config_modules:DatasetConfig",
+      "attr": "color_fix",
+      "type": "bool",
+      "default": true,
+      "default_note": "true, except datasets with control / inpaint / unconditional / clip images, where it defaults to false",
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Converts images with a non-sRGB ICC profile to sRGB and 16-bit grey to 8-bit on load.",
+      "when": "Leave on. Turn off only to reproduce an old run bit for bit; it only changes files whose colours were wrong.",
+      "conflicts": [
+        {
+          "note": "paired control / inpaint images are not converted; explicit true there warns"
+        }
+      ],
+      "status": "recommended",
+      "evidence": [
+        {
+          "kind": "commit",
+          "ref": "cadcaacf"
+        },
+        {
+          "kind": "commit",
+          "ref": "593495d8",
+          "note": "colour fix follow-ups"
+        },
+        {
+          "kind": "test",
+          "ref": "testing/test_image_color.py"
+        }
+      ]
+    },
+    {
+      "path": "train.per_image_adaptive_lr_stats_only",
+      "group": "diagnostics",
+      "owner": "toolkit.config_modules:TrainConfig",
+      "attr": "per_image_adaptive_lr_stats_only",
+      "type": "bool",
+      "default": false,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Runs the per-image watcher and prints its verdicts without changing training.",
+      "when": "Before turning on per_image_adaptive_lr, or to spot bad captions.",
+      "conflicts": [],
+      "status": "standard",
+      "evidence": [
+        {
+          "kind": "code",
+          "ref": "toolkit/loss_watch.py"
+        }
+      ]
+    },
+    {
+      "path": "train.gradient_cosine_log_every",
+      "group": "diagnostics",
+      "owner": "toolkit.config_modules:TrainConfig",
+      "attr": "gradient_cosine_log_every",
+      "type": "int",
+      "default": 0,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Every N depth-contributing steps, logs the depth-only gradient norm and its cosine with the diffusion gradient. 0 = off.",
+      "when": "Checking whether the depth anchor fights the diffusion loss. Costs two extra backward passes when it fires.",
+      "requires": [
+        "depth_consistency.loss_weight > 0"
+      ],
+      "conflicts": [],
+      "status": "standard",
+      "evidence": []
+    },
+    {
+      "path": "train.training_maps",
+      "group": "diagnostics",
+      "owner": "toolkit.config_modules:TrainConfig",
+      "attr": "training_maps",
+      "type": "bool",
+      "default": false,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Heatmaps over a few dataset pictures at every preview: where the model is still wrong, what it learned, where the LoRA acts.",
+      "when": "Diagnosing what a run is learning. Flow-matching still-image models only.",
+      "conflicts": [],
+      "status": "standard",
+      "evidence": [
+        {
+          "kind": "code",
+          "ref": "toolkit/training_maps.py"
+        }
+      ]
+    }
+  ]
+}

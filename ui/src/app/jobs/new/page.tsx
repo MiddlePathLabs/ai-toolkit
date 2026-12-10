@@ -21,6 +21,8 @@ import SimpleJob from './SimpleJob';
 import AdvancedConfigEditor from '@/components/AdvancedConfigEditor';
 import AdmissionFeedback from '@/components/AdmissionFeedback';
 import ErrorBoundary from '@/components/ErrorBoundary';
+import OptionGuideModal, { baseArch } from '@/components/OptionGuideModal';
+import { useModelArchs } from '@/extensions/modelArchs';
 import { apiClient } from '@/utils/api';
 import {
   createAdmissionValidator,
@@ -44,6 +46,17 @@ export default function TrainingForm() {
   const { datasets, status: datasetFetchStatus } = useDatasetList();
   const [datasetOptions, setDatasetOptions] = useState<{ value: string; label: string }[]>([]);
   const [showAdvancedView, setShowAdvancedView] = useState(false);
+  const [showOptionGuide, setShowOptionGuide] = useState(false);
+  const { archs: modelArchs } = useModelArchs();
+  // option guide filters on the base arch (krea2:turbo -> krea2)
+  const guideArchOptions = useMemo(() => {
+    const seen = new Map<string, string>();
+    for (const a of modelArchs) {
+      const base = baseArch(a.name);
+      if (!seen.has(base) || a.name === base) seen.set(base, a.label);
+    }
+    return Array.from(seen, ([value, label]) => ({ value, label }));
+  }, [modelArchs]);
 
   const [jobConfig, setJobConfig] = useNestedState<JobConfig>(objectCopy(migrateJobConfig(defaultJobConfig)));
   const [status, setStatus] = useState<'idle' | 'validating' | 'saving' | 'success' | 'error'>('idle');
@@ -322,6 +335,16 @@ export default function TrainingForm() {
         <div className="pr-1 sm:pr-2 flex-shrink-0">
           <Button
             className="text-gray-200 bg-gray-800 px-2 sm:px-3 py-1 rounded-md text-xs sm:text-base"
+            title="What each training option does, filtered to this model"
+            onClick={() => setShowOptionGuide(true)}
+          >
+            <span className="sm:hidden">Options</span>
+            <span className="hidden sm:inline">Option Guide</span>
+          </Button>
+        </div>
+        <div className="pr-1 sm:pr-2 flex-shrink-0">
+          <Button
+            className="text-gray-200 bg-gray-800 px-2 sm:px-3 py-1 rounded-md text-xs sm:text-base"
             onClick={() => {
               setRawYaml(undefined);
               setShowAdvancedView(!showAdvancedView);
@@ -357,6 +380,14 @@ export default function TrainingForm() {
         accept=".yaml,.yml,.json,.jsonc"
         style={{ display: 'none' }}
         onChange={handleFileSelected}
+      />
+
+      <OptionGuideModal
+        isOpen={showOptionGuide}
+        onClose={() => setShowOptionGuide(false)}
+        arch={jobConfig?.config.process[0].model?.arch || ''}
+        archOptions={guideArchOptions}
+        process={jobConfig?.config.process[0]}
       />
 
 
