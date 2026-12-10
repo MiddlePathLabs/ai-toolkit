@@ -36,6 +36,10 @@ OPTIONS = REGISTRY["options"]
 def _no_mps(monkeypatch):
     # ModelConfig turns qfloat8 into convrot8 on Apple GPUs; the registry records the CUDA default
     import torch
+    # Import the toolkit (and with it torch._dynamo) before patching: dynamo's
+    # device registry reads is_available.__wrapped__ when it first initialises,
+    # and a plain lambda has none, so a cold import under the patch fails.
+    import toolkit.config_modules  # noqa: F401
     monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
 
 
