@@ -169,5 +169,11 @@ export async function deleteSampleFile(imgPath: unknown, datasetsRoot: string, t
     } catch (error) {
       if (!isMissing(error)) throw error;
     }
+    // and the caption's grounding boxes file
+    try {
+      await fs.unlink(stem(filename) + '.boxes.txt');
+    } catch (error) {
+      if (!isMissing(error)) throw error;
+    }
   }
 }

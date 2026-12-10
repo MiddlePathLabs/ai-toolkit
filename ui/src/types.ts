@@ -641,6 +641,7 @@ export interface CaptionProcessConfig {
     analysis_prompt?: string;
     analysis_reasoning_effort?: 'none' | 'minimal' | 'low' | 'medium' | 'high';
     analysis_max_new_tokens?: number;
+    use_existing_caption?: boolean;
   };
 }
 

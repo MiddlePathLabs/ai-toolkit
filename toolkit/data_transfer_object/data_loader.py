@@ -208,6 +208,8 @@ class FileItemDTO(
         self.dopsd_subject_declaration = kwargs.get("dopsd_subject_declaration", False)
         self.dopsd_ref_slots = []
         self.te_padding_side = kwargs.get("te_padding_side", "right")
+        # the model reads the caption's boxes file (toolkit/caption_grounding.py)
+        self.caption_boxes = kwargs.get("caption_boxes", False)
         self.latent_space_version = kwargs.get("latent_space_version", "sd1")
         self.text_embedding_space_version = kwargs.get("text_embedding_space_version", "sd1")
         # model sizes references against the item's bucket, so the cache key must carry it

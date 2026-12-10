@@ -490,7 +490,8 @@ const CaptionSimpleJob: React.FC<Props> = ({ jobConfig, setJobConfig, gpuIDs, se
             )}
             {!jobConfig.config.process[0].caption.only_files?.length && (
               <Checkbox
-                label="Recaption"
+                label={selectedCaptionOption?.recaptionLabel || 'Recaption'}
+                docKey={selectedCaptionOption?.recaptionLabel ? 'config.process[0].caption.ground_again' : undefined}
                 checked={jobConfig.config.process[0].caption.recaption}
                 onChange={value => setJobConfig(value, 'config.process[0].caption.recaption')}
               />
@@ -532,22 +533,12 @@ const CaptionSimpleJob: React.FC<Props> = ({ jobConfig, setJobConfig, gpuIDs, se
                   onChange={value => setJobConfig(value, 'config.process[0].caption.caption_grounding')}
                 />
                 {jobConfig.config.process[0].caption.caption_grounding && (
-                  <div className="pt-2">
-                    <CreatableSelectInput
-                      label="Ground Existing Caption"
-                      docKey="config.process[0].caption.grounding_caption_extension"
-                      value={jobConfig.config.process[0].caption.grounding_caption_extension || ''}
-                      onChange={value => {
-                        setJobConfig(value, 'config.process[0].caption.grounding_caption_extension');
-                      }}
-                      options={[
-                        { value: '', label: 'None (write a new caption)' },
-                        { value: 'txt', label: 'txt' },
-                        { value: 'json', label: 'json' },
-                        { value: 'caption', label: 'caption' },
-                      ]}
-                    />
-                  </div>
+                  <Checkbox
+                    label="Use Existing Caption"
+                    docKey="config.process[0].caption.use_existing_caption"
+                    checked={jobConfig.config.process[0].caption.use_existing_caption || false}
+                    onChange={value => setJobConfig(value, 'config.process[0].caption.use_existing_caption')}
+                  />
                 )}
               </>
             )}
