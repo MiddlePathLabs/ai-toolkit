@@ -194,3 +194,73 @@ def test_unsupported_module_is_copied_unchanged(tmp_path):
     assert summary["skipped"] and summary["skipped"][0][0] == "m.t"
     for k in ("m.t.lokr_w1", "m.t.lokr_w2_a", "m.t.lokr_w2_b", "m.t.lokr_t2"):
         assert torch.equal(out[k], sd[k])
+
+
+def test_loha_with_tucker_core_is_flagged_and_copied(tmp_path):
+    src, dst = tmp_path / "in.safetensors", tmp_path / "out.safetensors"
+    g = torch.Generator().manual_seed(11)
+    s = "m.h"
+    sd = {
+        "m.a.lora_A.weight": torch.randn(4, 8, generator=g),
+        "m.a.lora_B.weight": torch.randn(8, 4, generator=g),
+        f"{s}.hada_w1_a": torch.randn(2, 5, generator=g), f"{s}.hada_w1_b": torch.randn(2, 7, generator=g),
+        f"{s}.hada_w2_a": torch.randn(2, 5, generator=g), f"{s}.hada_w2_b": torch.randn(2, 7, generator=g),
+        f"{s}.hada_t1": torch.randn(2, 2, 3, 3, generator=g), f"{s}.hada_t2": torch.randn(2, 2, 3, 3, generator=g),
+    }
+    mods = {m.stem: m for m in find_modules(sd)}
+    assert mods[s].note and "LoHa" in mods[s].note
+    save_file(sd, str(src))
+    summary = resize(str(src), str(dst), rank=2, log=lambda *_: None)
+    out = load_file(str(dst))
+    assert [stem for stem, _ in summary["skipped"]] == [s]
+    for k in sd:
+        if k.startswith(s):
+            assert torch.equal(out[k], sd[k])
+
+
+def _lokr_file(path, meta):
+    g = torch.Generator().manual_seed(12)
+    sd = {
+        "m.k.lokr_w1": torch.randn(2, 2, generator=g),
+        "m.k.lokr_w2": torch.randn(4, 3, generator=g),
+        "m.k.alpha": torch.tensor(4.0),
+    }
+    save_file(sd, str(path), metadata=meta)
+
+
+def test_converted_output_metadata_says_lora(tmp_path):
+    src, dst = tmp_path / "in.safetensors", tmp_path / "out.safetensors"
+    _lokr_file(src, {
+        "ss_network_module": "lycoris.kohya",
+        "ss_network_args": '{"algo": "lokr", "factor": 4, "dropout": 0.1}',
+        "modelspec.architecture": "flux-1-dev/lycoris",
+    })
+    resize(str(src), str(dst), rank=2, log=lambda *_: None)
+    with safe_open(str(dst), "pt") as f:
+        meta = f.metadata()
+    assert meta["ss_network_module"] == "networks.lora"
+    assert meta["ss_network_args"] == '{"dropout": 0.1}'
+    assert meta["modelspec.architecture"] == "flux-1-dev/lora"
+    assert meta["ss_network_dim"] == "2"
+
+
+def test_converted_output_drops_args_that_were_only_lycoris(tmp_path):
+    src, dst = tmp_path / "in.safetensors", tmp_path / "out.safetensors"
+    _lokr_file(src, {"ss_network_module": "lycoris.kohya", "ss_network_args": '{"algo": "lokr"}'})
+    resize(str(src), str(dst), rank=2, log=lambda *_: None)
+    with safe_open(str(dst), "pt") as f:
+        meta = f.metadata()
+    assert "ss_network_args" not in meta
+    assert meta["ss_network_module"] == "networks.lora"
+
+
+def test_plain_lora_metadata_left_alone(tmp_path):
+    src, dst = tmp_path / "in.safetensors", tmp_path / "out.safetensors"
+    g = torch.Generator().manual_seed(13)
+    save_file({"m.a.lora_down.weight": torch.randn(4, 8, generator=g),
+               "m.a.lora_up.weight": torch.randn(8, 4, generator=g)}, str(src),
+              metadata={"ss_network_module": "networks.lora", "ss_network_args": '{"conv_dim": 4}'})
+    resize(str(src), str(dst), rank=2, log=lambda *_: None)
+    with safe_open(str(dst), "pt") as f:
+        meta = f.metadata()
+    assert meta["ss_network_args"] == '{"conv_dim": 4}'

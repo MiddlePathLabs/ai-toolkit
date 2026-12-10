@@ -59,8 +59,8 @@ def _sequence_reference(args: Tuple[Any, ...], kwargs: dict) -> Optional[torch.T
     """The block's main [B, L, D] input: the first 3-D tensor positional arg,
     else the first 3-D tensor keyword arg."""
     for a in args:
-        if torch.is_tensor(a):
-            return a if a.dim() == 3 else None
+        if torch.is_tensor(a) and a.dim() == 3:
+            return a
     for v in kwargs.values():
         if torch.is_tensor(v) and v.dim() == 3:
             return v

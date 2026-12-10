@@ -61,6 +61,38 @@ def _first_match(rules, stem, default):
     return default
 
 
+# LyCORIS-only keys in ss_network_args; meaningless once every module is a LoRA pair.
+_LYCO_ARGS = ("algo", "factor", "use_tucker", "use_cp", "decompose_both", "full_matrix",
+              "use_scalar", "bypass_mode", "rank_dropout_scale", "unbalanced_factorization")
+
+
+def _relabel_as_lora(meta: dict) -> None:
+    """Point the network metadata at plain LoRA after LoKR/LoHa modules were
+    rewritten as lora down/up pairs, so loaders that honour it pick the right class."""
+    if "ss_network_module" in meta:
+        meta["ss_network_module"] = "networks.lora"
+    raw = meta.get("ss_network_args")
+    if raw is not None:
+        try:
+            args = json.loads(raw)
+        except ValueError:
+            args = None
+        if isinstance(args, dict):
+            for k in _LYCO_ARGS:
+                args.pop(k, None)
+            if args:
+                meta["ss_network_args"] = json.dumps(args)
+            else:
+                meta.pop("ss_network_args")
+        else:
+            meta.pop("ss_network_args")
+    arch = meta.get("modelspec.architecture")
+    if arch and "/" in arch:
+        base, adapter = arch.rsplit("/", 1)
+        if adapter.lower() in ("lycoris", "lokr", "loha", "locon"):
+            meta["modelspec.architecture"] = f"{base}/lora"
+
+
 def resize(source, output, rank, rank_for=(), scale=(), drop=(), dtype=None,
            device="cpu", min_energy=None, log=print):
     """Write `output`; returns a summary dict."""
@@ -96,7 +128,7 @@ def resize(source, output, rank, rank_for=(), scale=(), drop=(), dtype=None,
             dtype = first.dtype if first.is_floating_point() else torch.bfloat16
 
         sd, energies, worst = {}, [], (1.0, None)
-        skipped, dropped, extra_copied = [], 0, 0
+        skipped, dropped, extra_copied, converted = [], 0, 0, 0
         params_in = sum(torch.Size(f.get_slice(k).get_shape()).numel() for k in keys)
         for i, mod in enumerate(mods):
             if mod.note:
@@ -137,6 +169,8 @@ def resize(source, output, rank, rank_for=(), scale=(), drop=(), dtype=None,
                 if rest in ("dora_scale", "magnitude", "lora_magnitude_vector"):
                     sd[extra] = f.get_tensor(extra)
                     extra_copied += 1
+            if mod.kind != "lora":
+                converted += 1
             energies.append(kept)
             if kept < worst[0]:
                 worst = (kept, mod.stem)
@@ -151,6 +185,11 @@ def resize(source, output, rank, rank_for=(), scale=(), drop=(), dtype=None,
     if not energies:
         raise SystemExit("Nothing left to write (every module dropped or skipped).")
     params_out = sum(t.numel() for t in sd.values())
+    if converted:
+        _relabel_as_lora(meta)
+        if any(m.note and m.kind != "lora" for m in mods):
+            log("warning: output mixes converted LoRA modules with LyCORIS modules copied "
+                "through unchanged; loaders that read ss_network_module will see plain LoRA")
     meta.update({
         "ss_network_dim": str(rank),
         "ss_network_alpha": str(float(rank)),

@@ -77,6 +77,8 @@ def find_modules(keys) -> List[AdapterModule]:
         mod.keys.sort()
         if mod.kind == "lokr" and f"{mod.stem}.lokr_t2" in keys:
             mod.note = "LoKR with a CP (Tucker) core is not supported"
+        if mod.kind == "loha" and any(f"{mod.stem}.hada_t{i}" in keys for i in (1, 2)):
+            mod.note = "LoHa with a CP (Tucker) core is not supported"
         if mod.kind == "lora" and f"{mod.stem}.lora_mid.weight" in keys:
             mod.note = "LoCon with a Tucker mid weight is not supported"
     return [by_stem[s] for s in sorted(by_stem)]

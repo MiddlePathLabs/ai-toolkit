@@ -35,12 +35,31 @@ def _training_hooks():
         "_recaption_items", "_recaption_on_window", "_recaption_poll", "_recaption_close",
         "_replay_caption_resets", "_log_adaptive_lr_window", "_adaptive_lr_mode",
     }
-    methods = [node for node in trainer.body if isinstance(node, ast.FunctionDef) and node.name in names]
     run = next(node for node in trainer.body if isinstance(node, ast.FunctionDef)
                and node.name == "_run_training_loop")
     boundary = next(node for node in ast.walk(run) if isinstance(node, ast.If)
                     and any(isinstance(part, ast.Attribute) and part.attr == "_adaptive_lr_window_steps"
                             for part in ast.walk(node.test)))
+    # Pull in every trainer method the seeds call through self.<name>(...), transitively, so a new
+    # helper call inside an extracted method cannot leave the host stale. Fixture stubs set on the
+    # instance still shadow these.
+    defs = {node.name: node for node in trainer.body if isinstance(node, ast.FunctionDef)}
+
+    def _self_calls(tree):
+        return {node.func.attr for node in ast.walk(tree)
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == "self"
+                and node.func.attr in defs}
+
+    pending = set(names) | _self_calls(boundary)
+    names = set()
+    while pending:
+        name = pending.pop()
+        if name in names:
+            continue
+        names.add(name)
+        pending |= _self_calls(defs[name]) - names
+    methods = [defs[name] for name in sorted(names)]
     # Execute the real boundary block, including its multiplier-write ordering.
     methods.append(ast.FunctionDef(
         name="_window_boundary",

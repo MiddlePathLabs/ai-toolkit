@@ -58,6 +58,14 @@ def test_hook_ignores_non_sequence_first_input():
     assert _weak_dims(img) == set()
 
 
+def test_hook_scans_past_leading_non_sequence_tensor():
+    temb = torch.zeros(2, 32)             # conditioning embedding first
+    x = torch.zeros(2, 77, 32)            # the [B, L, D] input comes second
+    seq_dynamic_pre_hook(None, (temb, x), {})
+    assert _weak_dims(x) == {1}
+    assert _weak_dims(temb) == set()
+
+
 def test_attached_hook_runs_and_preserves_output():
     class Block(torch.nn.Module):
         def forward(self, x, scale=1.0):
