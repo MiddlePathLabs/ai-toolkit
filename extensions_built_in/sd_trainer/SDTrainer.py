@@ -64,6 +64,7 @@ from toolkit.train_tools import precondition_model_outputs_flow_match
 from toolkit.models.diffusion_feature_extraction import DiffusionFeatureExtractor, load_dfe
 from toolkit.util.losses import wavelet_loss, stepped_loss, band_loss
 import torch.nn.functional as F
+from toolkit.token_thinning import apply_keep_weight, plan_background_keep, step_generator
 from toolkit.unloader import unload_text_encoder
 from PIL import Image
 from torchvision.transforms import functional as TF
@@ -2421,6 +2422,96 @@ class SDTrainer(BaseSDTrainProcess):
     # Subject-mask region weighting (auto-masking) -- Phase 3
     # ------------------------------------------------------------------
 
+    def _bind_background_keep(self):
+        """Fail closed: train.background_kept runs only where every consumer of the primary prediction is known to
+        handle a thinned one (an allowlist; see toolkit/token_thinning.py)."""
+        frac = getattr(self.train_config, 'background_kept', None)
+        if frac is None:
+            return
+        tc = self.train_config
+        problems = []
+        arch = getattr(self.model_config, 'arch', None)
+        if arch != 'krea2':
+            problems.append(f"model arch {arch!r} (Krea 2 only)")
+        if int(tc.batch_size) != 1:
+            problems.append(f"batch_size {tc.batch_size} (1 only)")
+        if getattr(self.sd, 'is_edit', False):
+            problems.append("edit / reference training")
+        for flag in ('do_cfg', 'match_noise_norm', 'correct_pred_norm', 'train_turbo', 'inverted_mask_prior'):
+            if getattr(tc, flag, False):
+                problems.append(f"train.{flag}")
+        if getattr(tc, 'loss_type', None) == 'mean_flow':
+            problems.append("loss_type mean_flow")
+        if getattr(tc, 'timestep_type', None) == 'next_sample':
+            problems.append("timestep_type next_sample")
+        if getattr(tc, 'diffusion_feature_extractor_path', None) or self.dfe is not None:
+            problems.append("diffusion feature extractor")
+        if self.do_guided_loss:
+            problems.append("guided loss")
+        if getattr(self, 'isolation_config', None) is not None:
+            problems.append("identity_isolation")
+        # bind_dopsd stamps settings on the model even when D-OPSD is off
+        if getattr(getattr(self.sd, 'dopsd_settings', None), 'enabled', False):
+            problems.append("D-OPSD")
+        anchors = [f for f in enabled_image_only_perceptual_features(self) if f != 'subject_mask']
+        if anchors:
+            problems.append("perceptual anchors decode the full prediction: " + ", ".join(anchors))
+        smc = getattr(self, 'subject_mask_config', None)
+        has_dataset_masks = any(
+            getattr(d, 'mask_path', None) is not None or getattr(d, 'alpha_mask', False)
+            for d in (self.datasets or [])
+        )
+        if not (smc is not None and smc.enabled) and not has_dataset_masks:
+            problems.append("no masks: enable subject_mask or give the datasets a mask_path")
+        if problems:
+            raise ValueError("train.background_kept can't run with: " + "; ".join(problems))
+        self._background_keep_stats = {"steps": 0, "thinned": 0, "kept": 0, "tokens": 0}
+        print_acc(
+            f"[background_kept] {frac:g} of the background per step (reweight="
+            f"{bool(tc.background_kept_reweight)}), subject from "
+            f"{'subject_mask' if smc is not None and smc.enabled else 'dataset masks'}"
+        )
+
+    def _plan_background_keep(self, batch, noisy_latents):
+        """This step's BackgroundKeep for the primary prediction, or None (the step runs whole)."""
+        frac = getattr(self.train_config, 'background_kept', None)
+        if frac is None or noisy_latents.dim() != 4 or noisy_latents.shape[0] != 1:
+            return None
+        person = None
+        smc = getattr(self, 'subject_mask_config', None)
+        sm = getattr(batch, 'subject_masks', None)
+        if smc is not None and smc.enabled and sm is not None and bool(sm[0].any()):
+            person = sm[0]
+        elif getattr(batch, 'mask_tensor', None) is not None:
+            person = batch.mask_tensor[0]
+        if person is None:
+            return None
+        net = self.sd.unet
+        cfg = getattr(net, 'config', None) or getattr(getattr(net, '_orig_mod', None), 'config', None)
+        patch = int(getattr(cfg, 'patch', 0) or 0)
+        if patch < 1:
+            raise ValueError("background_kept: can't read the transformer's patch size")
+        seed = getattr(self.train_config, 'seed', None)
+        gen = step_generator(0 if seed is None else int(seed), int(self.step_num))
+        return plan_background_keep(person, tuple(noisy_latents.shape[-2:]), patch, frac, gen)
+
+    def _log_background_keep(self, plan):
+        st = getattr(self, '_background_keep_stats', None)
+        if st is None:
+            return
+        st["steps"] += 1
+        if plan is not None and plan.keep is not None:
+            st["thinned"] += 1
+            st["kept"] += int(plan.keep.numel())
+            st["tokens"] += plan.n_tokens
+        s = st["steps"]
+        if s in (1, 10) or s % 100 == 0:
+            now = (f"{int(plan.keep.numel())}/{plan.n_tokens} image tokens (core {plan.n_core})"
+                   if plan is not None and plan.keep is not None else "whole picture")
+            mean = (f"{st['kept'] / st['thinned']:.0f}/{st['tokens'] / st['thinned']:.0f}"
+                    if st["thinned"] else "-")
+            print_acc(f"[background_kept] step {s}: {now}; thinned {st['thinned']}/{s} steps, mean kept {mean}")
+
     def _build_subject_mask_weight(self, batch, latent_shape, dtype=None):
         """Build a per-latent region weight map from cached subject masks.
 
@@ -2821,6 +2912,9 @@ class SDTrainer(BaseSDTrainProcess):
 
     def hook_before_train_loop(self):
         super().hook_before_train_loop()
+        self._token_keep = None
+        self._background_keep_stats = None
+        self._bind_background_keep()
         # Video items are incompatible with every image-only perceptual
         # feature (their GT caches Image.open each item and would crash first,
         # after loading DA2/Sapiens/etc.). Reject before any preflight or
@@ -4406,6 +4500,18 @@ class SDTrainer(BaseSDTrainProcess):
         else:
             visual_weights = None if float(mask_multiplier) == 1.0 else torch.full(
                 loss.shape, float(mask_multiplier), device=loss.device
+            )
+        _keep_plan = getattr(self, '_token_keep', None)
+        _keep_weight = None if _keep_plan is None else _keep_plan.loss_weight(
+            self.train_config.background_kept_reweight
+        )
+        if _keep_weight is not None:
+            if tuple(_keep_weight.shape[-2:]) != tuple(loss.shape[-2:]) or loss.ndim != 4:
+                raise ValueError(
+                    f"background_kept weight {tuple(_keep_weight.shape)} does not fit loss {tuple(loss.shape)}"
+                )
+            visual_weights, visual_normalization_weights = apply_keep_weight(
+                visual_weights, visual_normalization_weights, _keep_weight, loss.shape, loss.device
             )
         visual_loss, visual_valid = self._per_sample_weighted_mean(
             loss, visual_weights, visual_normalization_weights
@@ -6009,16 +6115,24 @@ class SDTrainer(BaseSDTrainProcess):
                         prior_pred=prior_pred,
                     )
                 else:
-                    with self.timer('predict_unet'):
-                        noise_pred = self.predict_noise(
-                            noisy_latents=noisy_latents.to(self.device_torch, dtype=dtype),
-                            timesteps=timesteps,
-                            conditional_embeds=conditional_embeds.to(self.device_torch, dtype=dtype),
-                            unconditional_embeds=unconditional_embeds,
-                            batch=batch,
-                            is_primary_pred=True,
-                            **pred_kwargs
-                        )
+                    batch.token_keep = self._plan_background_keep(batch, noisy_latents)
+                    try:
+                        with self.timer('predict_unet'):
+                            noise_pred = self.predict_noise(
+                                noisy_latents=noisy_latents.to(self.device_torch, dtype=dtype),
+                                timesteps=timesteps,
+                                conditional_embeds=conditional_embeds.to(self.device_torch, dtype=dtype),
+                                unconditional_embeds=unconditional_embeds,
+                                batch=batch,
+                                is_primary_pred=True,
+                                **pred_kwargs
+                            )
+                    finally:
+                        # only the primary prediction is thinned; prior and
+                        # preservation passes always see the whole picture
+                        self._token_keep = batch.token_keep
+                        batch.token_keep = None
+                    self._log_background_keep(self._token_keep)
                     self.after_unet_predict()
                     self._mem_diag('after_forward')
 
@@ -6031,16 +6145,19 @@ class SDTrainer(BaseSDTrainProcess):
                         if doing_preservation and not do_inverted_masked_prior:
                             prior_to_calculate_loss = None
                         
-                        loss = self.calculate_loss(
-                            noise_pred=noise_pred,
-                            noise=noise,
-                            noisy_latents=noisy_latents,
-                            timesteps=timesteps,
-                            batch=batch,
-                            mask_multiplier=mask_multiplier,
-                            prior_pred=prior_to_calculate_loss,
-                            report_prompts=conditioned_prompts,
-                        )
+                        try:
+                            loss = self.calculate_loss(
+                                noise_pred=noise_pred,
+                                noise=noise,
+                                noisy_latents=noisy_latents,
+                                timesteps=timesteps,
+                                batch=batch,
+                                mask_multiplier=mask_multiplier,
+                                prior_pred=prior_to_calculate_loss,
+                                report_prompts=conditioned_prompts,
+                            )
+                        finally:
+                            self._token_keep = None
                     self._mem_diag('after_loss')
 
                     if do_dop or self.train_config.blank_prompt_preservation:

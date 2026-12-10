@@ -154,6 +154,7 @@ def predict_velocity(
     ref_latents: Optional[List[List[torch.Tensor]]] = None,  # per-sample (C, h, w) refs
     isolate_refs: bool = False,
     ref_kv_cache: Optional[dict] = None,
+    token_keep=None,  # toolkit.token_thinning.BackgroundKeep (train.background_kept)
 ) -> torch.Tensor:
     """Run the MMDiT on the packed [text | image | refs] sequence.
 
@@ -197,6 +198,25 @@ def predict_velocity(
 
     img_tokens, pos, mask = prepare(latents, context.shape[1], patch, text_mask)
 
+    # Background kept: run only the planned image tokens, each with its own
+    # position row; the dropped rows come back as zeros (their loss weight is 0).
+    keep = None
+    full_imglen = img_tokens.shape[1]
+    if token_keep is not None:
+        if b != 1 or ref_latents is not None or ref_kv_cache is not None:
+            raise ValueError("background_kept supports one picture without references")
+        if token_keep.n_tokens != full_imglen:
+            raise ValueError(
+                f"background_kept plan is for {token_keep.n_tokens} tokens, latent has {full_imglen}"
+            )
+        keep = token_keep.select(context.shape[1], round_to=256)
+        if keep is not None:
+            keep = keep.to(img_tokens.device)
+            txtlen = context.shape[1]
+            img_tokens = img_tokens[:, keep]
+            pos = torch.cat((pos[:, :txtlen], pos[:, txtlen:][:, keep]), dim=1)
+            mask = torch.cat((mask[:, :txtlen], mask[:, txtlen:][:, keep]), dim=1)
+
     reflen = 0
     ref_mask = None
     if ref_latents is not None and any(len(r) > 0 for r in ref_latents):
@@ -229,6 +249,10 @@ def predict_velocity(
     if capture is not None:
         ref_kv_cache["kv"] = capture
         ref_kv_cache["mask"] = ref_mask
+
+    if keep is not None:
+        full = out.new_zeros((out.shape[0], full_imglen, out.shape[-1]))
+        out = full.index_copy(1, keep, out)
 
     # (B, imglen, c*p*p) -> (B, c, h, w)
     velocity = rearrange(

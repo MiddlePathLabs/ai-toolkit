@@ -926,6 +926,13 @@ class TrainConfig:
         else:
             low_noise_share_schedule = None
         self.low_noise_share_schedule: Optional[str] = low_noise_share_schedule
+        # Background kept (toolkit/token_thinning.py): run every subject token plus this random share of the
+        # background tokens on the primary prediction. (0, 1); unset or 1 = off. Krea 2, batch 1, masked items only.
+        from toolkit.token_thinning import keep_share
+        self.background_kept: Optional[float] = keep_share(kwargs.get("background_kept", None))
+        # true: weight kept background by 1/share so the loss matches the unthinned run in expectation;
+        # false: the background counts at about its kept share (closer to Fizgig's behaviour).
+        self.background_kept_reweight: bool = bool(kwargs.get("background_kept_reweight", True))
 
         # musubi-tuner timestep focus (toolkit/timestep_focus.py): with this
         # probability a draw lands uniformly in base sigma [min, max) (pre-shift,

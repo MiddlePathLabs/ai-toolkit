@@ -744,6 +744,7 @@ class Krea2Model(QwenImageVAEHolderMixin, BaseModel):
             text_mask,
             ref_latents=ref_latents,
             isolate_refs=self.kv_cache,
+            token_keep=getattr(batch, "token_keep", None) if batch is not None else None,
         )
         return pred
 
