@@ -1,3 +1,5 @@
+import copy
+
 import torch
 
 # extra tensors ride in the latent cache safetensors under this key prefix
@@ -86,6 +88,26 @@ class DTO(torch.Tensor):
 
     def __reduce_ex__(self, protocol):
         return (_rebuild_dto, (self.tensor, self._dto_extras))
+
+    def __deepcopy__(self, memo):
+        # torch's Tensor.__deepcopy__ rejects subclasses whose new_empty returns
+        # a plain tensor (ours does: every op unwraps), so copy the plain main
+        # tensor and the extras ourselves. LazyFileList.get_for_load deep-copies
+        # pinned items, which hold DTO latents under an in-memory latent cache.
+        found = memo.get(id(self))
+        if found is not None:
+            return found
+        with torch._C.DisableTorchFunctionSubclass():
+            # a DTO is an alias of the tensor it wraps (never an autograd leaf),
+            # so torch's leaf-only rule would refuse every DTO that requires
+            # grad; the copy is a new leaf with the same data and flag
+            requires_grad = self.requires_grad
+            main = self.tensor.detach().clone(memory_format=torch.preserve_format)
+        if requires_grad:
+            main.requires_grad_(True)
+        new = DTO(main, **copy.deepcopy(self._dto_extras, memo))
+        memo[id(self)] = new
+        return new
 
     def map(self, fn):
         """Apply fn to the main tensor and every tensor extra, keep the rest."""
