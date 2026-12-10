@@ -1246,7 +1246,12 @@ class ModelConfig:
                 f"{', '.join(sorted(valid_compile_modes))}"
             )
         self.compile_fullgraph = kwargs.get("compile_fullgraph", False)
-        self.compile_dynamic = kwargs.get("compile_dynamic", True)
+        # true (default): every size dynamic. false: static. "seq": static
+        # except the sequence axis, marked per call (toolkit/util/compile_hints.py)
+        from toolkit.util.compile_hints import normalize_compile_dynamic
+        self.compile_dynamic = normalize_compile_dynamic(
+            kwargs.get("compile_dynamic", True)
+        )
         self.cache_size_limit = kwargs.get("cache_size_limit", None)
         
         # kwargs to pass to the model
@@ -2092,6 +2097,27 @@ class DatasetConfig:
         # instead of cropping ot match image, it will serve the full size control image (clip images ie for ip adapters)
         self.full_size_control_images: bool = kwargs.get('full_size_control_images', True)
         self.alpha_mask: bool = kwargs.get('alpha_mask', False)  # if true, will use alpha channel as mask
+        # convert training images with a non-sRGB ICC profile (Display P3, Adobe RGB,
+        # ProPhoto, CMYK) to sRGB and 16-bit greyscale to 8-bit instead of clipping
+        # it white (toolkit/image_color.py); only affected files change cache keys
+        # Default: on, except for datasets with paired inputs (control, inpaint,
+        # unconditional, clip images), which are decoded without the fix - a
+        # converted target against an unconverted control would shift colour
+        # between them.
+        _paired_inputs = [
+            k for k in ('control_path', 'control_path_1', 'control_path_2', 'control_path_3',
+                        'inpaint_path', 'unconditional_path', 'clip_image_path')
+            if kwargs.get(k)
+        ]
+        _color_fix = kwargs.get('color_fix', None)
+        if _color_fix is None:
+            _color_fix = not _paired_inputs
+        elif _color_fix and _paired_inputs:
+            print(
+                f"Warning: color_fix converts only the main training images to sRGB; "
+                f"{', '.join(_paired_inputs)} images are read as stored."
+            )
+        self.color_fix: bool = bool(_color_fix)
         self.mask_path: str = kwargs.get('mask_path',
                                          None)  # focus mask (black and white. White has higher loss than black)
         self.unconditional_path: str = kwargs.get('unconditional_path',

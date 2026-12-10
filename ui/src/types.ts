@@ -425,7 +425,7 @@ export interface ModelConfig {
   block_compile?: boolean;
   compile_mode?: 'default' | 'lite' | 'reduce-overhead' | 'max-autotune' | 'max-autotune-no-cudagraphs';
   compile_fullgraph?: boolean;
-  compile_dynamic?: boolean;
+  compile_dynamic?: boolean | 'seq';
   cache_size_limit?: number;
   vae_path?: string | null;
   te_name_or_path?: string | null;

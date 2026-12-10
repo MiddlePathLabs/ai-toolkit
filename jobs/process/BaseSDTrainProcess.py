@@ -4317,7 +4317,19 @@ class BaseSDTrainProcess(BaseTrainProcess):
                     torch._inductor.config.triton.coalesce_tiling_analysis = False
 
                 compile_mode = getattr(self.model_config, 'compile_mode', 'default')
-                compile_dynamic = getattr(self.model_config, 'compile_dynamic', True)
+                from toolkit.util.compile_hints import (
+                    SEQ_MODE,
+                    attach_seq_dynamic_hook,
+                    normalize_compile_dynamic,
+                    torch_compile_dynamic_arg,
+                )
+                compile_dynamic_mode = normalize_compile_dynamic(
+                    getattr(self.model_config, 'compile_dynamic', True)
+                )
+                # "seq" -> dynamic=None (automatic) + a per-block pre-hook that
+                # marks the sequence axis dynamic; True/False pass through
+                compile_dynamic = torch_compile_dynamic_arg(compile_dynamic_mode)
+                seq_dynamic_hint = compile_dynamic_mode == SEQ_MODE
                 compile_fullgraph = getattr(self.model_config, 'compile_fullgraph', False)
                 requested_block_compile = getattr(self.model_config, 'block_compile', False)
                 block_compile = _use_block_compile(
@@ -4398,6 +4410,8 @@ class BaseSDTrainProcess(BaseTrainProcess):
                                 dynamic=compile_dynamic,
                                 fullgraph=compile_fullgraph,
                             )
+                            if seq_dynamic_hint:
+                                attach_seq_dynamic_hook(block_list[i])
                             compiled_block_count += 1
 
                     if compiled_block_count > 0:
@@ -4414,8 +4428,13 @@ class BaseSDTrainProcess(BaseTrainProcess):
                             cache_info = f", cache_size_limit={auto_cache_limit} (auto)"
                         print_acc(
                             f"Wrapped {compiled_block_count} transformer block(s) "
-                            f"with torch.compile (mode='{compile_mode}', fullgraph={compile_fullgraph}, dynamic={compile_dynamic}{cache_info})."
+                            f"with torch.compile (mode='{compile_mode}', fullgraph={compile_fullgraph}, dynamic={compile_dynamic_mode}{cache_info})."
                         )
+                        if seq_dynamic_hint:
+                            print_acc(
+                                "compile_dynamic=seq: sizes static except the sequence "
+                                "axis, which each block marks dynamic before its compiled call."
+                            )
                         print_acc("The first forward pass will be slow during compile. This is normal.")
                         print_acc("If you are experiencing issues, disable block_compile.")
                     else:

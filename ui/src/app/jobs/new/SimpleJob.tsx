@@ -811,7 +811,7 @@ export default function SimpleJob({
                     label="Compile Dynamic"
                     className="pt-2"
                     docKey="model.compile_dynamic"
-                    checked={jobConfig.config.process[0].model.compile_dynamic ?? true}
+                    checked={(jobConfig.config.process[0].model.compile_dynamic ?? true) !== false}
                     onChange={value => setJobConfig(value, 'config.process[0].model.compile_dynamic')}
                   />
                   <NumberInput

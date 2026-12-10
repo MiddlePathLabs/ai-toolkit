@@ -1526,6 +1526,9 @@ class ImageProcessingDTOMixin:
         try:
             img = Image.open(self.path)
             img = exif_transpose(img)
+            if getattr(self.dataset_config, "color_fix", True):
+                from toolkit.image_color import fix_colors
+                img = fix_colors(img)
         except Exception as e:
             print_acc(f"Error: {e}")
             print_acc(f"Error loading image: {self.path}")
@@ -2516,6 +2519,8 @@ class LatentCachingFileItemDTOMixin:
             if fingerprint_cache is not None:
                 fingerprint_cache[path] = self._source_content_fingerprint
         self._latent_path = None
+        if hasattr(self, "_color_fix_tag"):
+            del self._color_fix_tag
 
     def get_latent_info_dict(self: 'FileItemDTO'):
         item = OrderedDict([
@@ -2594,7 +2599,28 @@ class LatentCachingFileItemDTOMixin:
             # the encoded alpha changes the latent; only added when on so caches
             # made before this existed stay valid for models that do not use it
             item["load_rgba"] = True
+        color_tag = self.color_fix_tag
+        if color_tag:
+            # only files whose pixels the colour fix changes get a new key
+            item["color_fix"] = color_tag
         return item
+
+    @property
+    def color_fix_tag(self: 'FileItemDTO'):
+        """The toolkit.image_color fix applied to this still image, or None."""
+        if not hasattr(self, "_color_fix_tag"):
+            tag = None
+            if (
+                getattr(self.dataset_config, "color_fix", True)
+                and not getattr(self, "is_video", False)
+                and not getattr(self, "is_audio_model", False)
+                and not getattr(self, "is_audio_only", False)
+                and _is_path_file(self.path)
+            ):
+                from toolkit.image_color import color_fix_tag
+                tag = color_fix_tag(self.path)
+            self._color_fix_tag = tag
+        return self._color_fix_tag
 
     def get_latent_path(self: 'FileItemDTO', recalculate=False):
         if self._latent_path is not None and not recalculate:
@@ -3278,12 +3304,17 @@ class TextEmbeddingFileItemDTOMixin:
         if dopsd_other_ref_key:
             item["dopsd_other_ref"] = str(dopsd_other_ref_key)
             item["source_content_fingerprint"] = self.source_content_fingerprint
+            if self.color_fix_tag:
+                item["color_fix"] = self.color_fix_tag
             return item
         if dopsd_self_ref:
             # Teacher embeds carry the item's own media as the vision reference.
             # Keep source and transform identity in this role-specific key.
             item["dopsd_self_ref"] = True
             item["source_content_fingerprint"] = self.source_content_fingerprint
+            if self.color_fix_tag:
+                # the teacher sees the colour-fixed pixels
+                item["color_fix"] = self.color_fix_tag
             item["vision_transform"] = {
                 "flip_x": bool(getattr(self, "flip_x", False)),
                 "flip_y": bool(getattr(self, "flip_y", False)),
