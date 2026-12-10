@@ -916,6 +916,16 @@ class TrainConfig:
                     f"low_noise_share must be in (0, 1), got {low_noise_share}"
                 )
         self.low_noise_share: Optional[float] = low_noise_share
+        # per-epoch share below sigma 0.5, in percent: "P", "A:N:B", "A:H:B:E" or "A:H:B:E:R"
+        # (toolkit/low_noise_schedule.py). trunc_logit_normal or shift timestep types.
+        low_noise_share_schedule = kwargs.get("low_noise_share_schedule", None)
+        if low_noise_share_schedule is not None and str(low_noise_share_schedule).strip() != "":
+            from toolkit.low_noise_schedule import parse_share_schedule
+            parse_share_schedule(low_noise_share_schedule)  # fail at config load on a typo
+            low_noise_share_schedule = str(low_noise_share_schedule).strip()
+        else:
+            low_noise_share_schedule = None
+        self.low_noise_share_schedule: Optional[str] = low_noise_share_schedule
 
         # musubi-tuner timestep focus (toolkit/timestep_focus.py): with this
         # probability a draw lands uniformly in base sigma [min, max) (pre-shift,

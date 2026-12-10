@@ -133,7 +133,7 @@ class ControlLoraAdapter(torch.nn.Module):
         
         if self.network_config is not None:
         
-            network_kwargs = {} if self.network_config.network_kwargs is None else self.network_config.network_kwargs
+            network_kwargs = dict(self.network_config.network_kwargs or {})  # copy: keys added below must not leak into the config
             if hasattr(sd, 'target_lora_modules'):
                 network_kwargs['target_lin_modules'] = sd.target_lora_modules
                 

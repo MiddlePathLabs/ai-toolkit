@@ -163,11 +163,8 @@ class MeanFlowAdapter(torch.nn.Module):
         self.lora = None
 
         if self.network_config is not None:
-            network_kwargs = (
-                {}
-                if self.network_config.network_kwargs is None
-                else self.network_config.network_kwargs
-            )
+            # copy: keys added below must not leak into the config
+            network_kwargs = dict(self.network_config.network_kwargs or {})
             if hasattr(sd, "target_lora_modules"):
                 network_kwargs["target_lin_modules"] = sd.target_lora_modules
 

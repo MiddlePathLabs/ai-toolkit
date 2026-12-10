@@ -67,6 +67,7 @@ from toolkit.h3_train_blocks import (
 from toolkit.h3_tread import bind_tread, read_tread_seed, set_tread_step
 from toolkit.category_stop import bind_category_stop, category_kinds, window_category_kinds
 from toolkit.low_noise_share import bind_low_noise_share
+from toolkit.low_noise_schedule import bind_low_noise_share_schedule
 from toolkit.timestep_focus import TimestepFocus, validate_timestep_focus
 from toolkit.h3_dopsd import (
     bind_dopsd,
@@ -234,6 +235,8 @@ class BaseSDTrainProcess(BaseTrainProcess):
         self._post_step_active_ids = None
         self._post_step_active_resolved = False
         self._low_noise_shift = None
+        self._low_noise_schedule = None
+        self._low_noise_lr_scale = 1.0
         self.timestep_focus = None
         self.category_stop = None
         self._category_window_kinds = set()
@@ -1531,6 +1534,26 @@ class BaseSDTrainProcess(BaseTrainProcess):
             )
         self._resume_exact = supported and saved_supported and self.resume_mode != "continue"
 
+    @staticmethod
+    def _drop_leaked_network_targets(snapshot: dict, current: dict) -> dict:
+        """Raw states saved before the network_kwargs copy fix (model.target_lora_modules written into the config's
+        own network.network_kwargs at network build) carry a target_lin_modules the config never had. Drop it from
+        the snapshot when the current config doesn't set one, so those states still resume. Models with
+        target_lora_modules overwrite the key at build anyway; for others a real change of targets is still refused
+        by the optimizer/network state check."""
+        snap_kwargs = ((snapshot or {}).get("network") or {}).get("network_kwargs")
+        if not isinstance(snap_kwargs, dict) or "target_lin_modules" not in snap_kwargs:
+            return snapshot
+        cur_kwargs = ((current or {}).get("network") or {}).get("network_kwargs") or {}
+        if "target_lin_modules" in cur_kwargs:
+            return snapshot
+        snapshot = copy.deepcopy(snapshot)
+        kwargs = snapshot["network"]["network_kwargs"]
+        kwargs.pop("target_lin_modules", None)
+        if not kwargs and "network_kwargs" not in ((current or {}).get("network") or {}):
+            snapshot["network"].pop("network_kwargs", None)
+        return snapshot
+
     def _resume_snapshot_matches_current_recipe(self) -> bool:
         """States saved since the snapshot was introduced carry
         recipe_config_snapshot — the full pre-exclusion config since v4 (the
@@ -1547,6 +1570,7 @@ class BaseSDTrainProcess(BaseTrainProcess):
                 sort_keys=True, default=str, separators=(",", ":"),
             )
 
+        snapshot = self._drop_leaked_network_targets(snapshot, self.config)
         return _normalized(snapshot) == _normalized(self.config)
 
     @staticmethod
@@ -1590,7 +1614,9 @@ class BaseSDTrainProcess(BaseTrainProcess):
         snapshot = (self._resume_state or {}).get("recipe_config_snapshot")
         detail = ""
         if isinstance(snapshot, dict):
-            snap = self._apply_resume_recipe_exclusions(snapshot)
+            snap = self._apply_resume_recipe_exclusions(
+                self._drop_leaked_network_targets(snapshot, self.config)
+            )
             current = self._resume_recipe_dict()
             differing = sorted(
                 key for key in set(snap) | set(current)
@@ -1685,6 +1711,18 @@ class BaseSDTrainProcess(BaseTrainProcess):
                 "Use resume_mode: weights_only for a deliberate reset."
             ) from exc
 
+    @staticmethod
+    def _saved_pass_complete(train_loader_state) -> bool:
+        """True when the saved train loader had handed out every index of its pass. epoch_num only advances when
+        the next fetch finds the pass empty (StopIteration), but a resumed loader starts a fresh pass with no such
+        fetch, so the counter would stay one epoch behind for the rest of the run."""
+        if not isinstance(train_loader_state, dict):
+            return False
+        sampler = train_loader_state.get("sampler")
+        if not isinstance(sampler, dict) or sampler.get("indices") is None:
+            return False
+        return int(sampler.get("cursor", 0)) >= len(sampler["indices"]) > 0
+
     def _restore_resume_loader_state(self):
         if self._resume_state is None:
             return
@@ -1723,6 +1761,11 @@ class BaseSDTrainProcess(BaseTrainProcess):
                 f"Raw checkpoint data order does not match this recipe: {exc}. "
                 "Use the original dataset/config or resume_mode: weights_only."
             ) from exc
+        if self._saved_pass_complete(loader_state.get("train")):
+            self.epoch_num += 1
+            print_acc(
+                f"[resume] the saved run had finished epoch {self.epoch_num}; continuing at epoch {self.epoch_num + 1}"
+            )
         rng = self._resume_state["rng"]
         random.setstate(rng["python"])
         torch.random.set_rng_state(rng["torch"].cpu())
@@ -2594,6 +2637,10 @@ class BaseSDTrainProcess(BaseTrainProcess):
             )
         isolation_scale = isolation_lr_multiplier(self)
         apply_scale *= isolation_scale
+        if getattr(self, "_low_noise_schedule", None) is not None:
+            # refresh epochs of train.low_noise_share_schedule run at half LR
+            apply_scale *= self._low_noise_lr_scale
+            self.additional_logs["low_noise_schedule/lr_scale"] = self._low_noise_lr_scale
         if getattr(self, "isolation_config", None) is not None:
             self.additional_logs["isolation/lr_multiplier"] = isolation_scale
             opt = unwrap_runtime_optimizer(self.optimizer)
@@ -3097,6 +3144,13 @@ class BaseSDTrainProcess(BaseTrainProcess):
                             'sigma_cutoff': self.train_config.timestep_sigma_cutoff,
                             'uniform_frac': self.train_config.timestep_uniform_frac,
                         }
+                    if self._low_noise_schedule is not None and timestep_type == self._low_noise_schedule.timestep_type:
+                        # this epoch's share below sigma 0.5 (toolkit/low_noise_schedule.py)
+                        overrides, self._low_noise_lr_scale = self._low_noise_schedule.for_epoch(self.epoch_num)
+                        if 'shift_override' in overrides:
+                            shift_kwargs['shift_override'] = overrides['shift_override']
+                        else:
+                            logit_kwargs.update(overrides)
                     self.sd.noise_scheduler.set_train_timesteps(
                         num_train_timesteps,
                         device=self.device_torch,
@@ -3842,7 +3896,9 @@ class BaseSDTrainProcess(BaseTrainProcess):
         if not self.is_fine_tuning:
             if self.network_config is not None:
                 # TODO should we completely switch to LycorisSpecialNetwork?
-                network_kwargs = self.network_config.network_kwargs
+                # a copy: the dict is the config's own network.network_kwargs, and the keys added
+                # below (target_lin_modules, LoRM scope) would otherwise leak into the resume recipe
+                network_kwargs = dict(self.network_config.network_kwargs or {})
                 is_lycoris = False
                 is_lorm = self.network_config.type.lower() == 'lorm'
                 # default to LoCON if there are any conv layers or if it is named
@@ -4164,6 +4220,9 @@ class BaseSDTrainProcess(BaseTrainProcess):
         )
         bind_dopsd(self.sd, self.optimizer_runtime, self.train_config)
         self._low_noise_shift = bind_low_noise_share(self.train_config, self.sd)
+        self._low_noise_schedule = bind_low_noise_share_schedule(
+            self.train_config, self.sd, self.optimizer_runtime
+        )
         validate_timestep_focus(self.train_config)
         self.timestep_focus = TimestepFocus(self.train_config, self.sd)
         self.category_stop = bind_category_stop(

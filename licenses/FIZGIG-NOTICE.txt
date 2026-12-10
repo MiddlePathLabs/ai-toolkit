@@ -11,6 +11,7 @@ Adapted files, each with an origin note in its docstring:
   scripts/lora_resize.py          - from src/fizgig/families/extract.py
   scripts/lora_profile.py         - from src/fizgig/families/block_profile.py
   toolkit/mask_checks.py          - from src/fizgig/dataset/masks.py (mask_problem, aspect_ok)
+  toolkit/low_noise_schedule.py   - from src/fizgig/moss_image/driver.py (_share, mu_for_clean_share)
   Identity isolation (see docs/identity_isolation_reference.md)
 
 Changes: rewritten for this codebase's key formats, dataset and compile plumbing;
