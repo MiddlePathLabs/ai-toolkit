@@ -64,7 +64,7 @@ from toolkit.train_tools import precondition_model_outputs_flow_match
 from toolkit.models.diffusion_feature_extraction import DiffusionFeatureExtractor, load_dfe
 from toolkit.util.losses import wavelet_loss, stepped_loss, band_loss
 import torch.nn.functional as F
-from toolkit.token_thinning import apply_keep_weight, plan_background_keep, step_generator
+from toolkit.token_thinning import apply_keep_weight, plan_background_keep, preservation_mse_kept, step_generator
 from toolkit.unloader import unload_text_encoder
 from PIL import Image
 from torchvision.transforms import functional as TF
@@ -2477,6 +2477,8 @@ class SDTrainer(BaseSDTrainProcess):
         frac = getattr(self.train_config, 'background_kept', None)
         if frac is None or noisy_latents.dim() != 4 or noisy_latents.shape[0] != 1:
             return None
+        if getattr(batch, 'unconditional_latents', None) is not None:
+            return None  # guided-loss path: its passes aren't keep-aware
         person = None
         smc = getattr(self, 'subject_mask_config', None)
         sm = getattr(batch, 'subject_masks', None)
@@ -5181,7 +5183,16 @@ class SDTrainer(BaseSDTrainProcess):
             **pred_kwargs,
         )
         isolation = getattr(self, "isolation_config", None) is not None
-        raw, weighted = preservation_mse(prediction, prior_pred, multiplier, isolation=isolation)
+        plan = getattr(self, '_token_keep', None)
+        keep_weight = None if plan is None else plan.loss_weight(self.train_config.background_kept_reweight)
+        if keep_weight is not None and not isolation:
+            # both passes ran the same kept tokens; dropped rows are zero in
+            # both and weigh 0, kept background counts 1/share, over the
+            # whole picture's element count (as the unthinned mean)
+            raw = preservation_mse_kept(prediction, prior_pred, keep_weight)
+            weighted = raw * multiplier
+        else:
+            raw, weighted = preservation_mse(prediction, prior_pred, multiplier, isolation=isolation)
         self.additional_logs["loss/preservation"] = weighted.item()
         if isolation:
             count = int(noisy_latents.shape[0])
@@ -5901,6 +5912,11 @@ class SDTrainer(BaseSDTrainProcess):
                     prior_requested = self._prior_without_preservation or do_dop or self.train_config.blank_prompt_preservation
                     if do_dop and (do_guidance_prior or do_inverted_masked_prior or do_reg_prior):
                         raise ValueError("identity_isolation preservation conflicts with an unrelated reference-caption objective")
+                # Background kept: one token plan for the whole step. Prior,
+                # primary and preservation passes all run the same kept tokens,
+                # so every comparison between them is like for like.
+                self._token_keep = self._plan_background_keep(batch, noisy_latents)
+                batch.token_keep = self._token_keep
                 if ((
                         has_adapter_img and self.assistant_adapter and match_adapter_assist) or prior_requested or do_guidance_prior or do_reg_prior or do_inverted_masked_prior or self.train_config.correct_pred_norm or dopsd_teacher_now):
                     with self.timer('prior predict'):
@@ -6115,23 +6131,16 @@ class SDTrainer(BaseSDTrainProcess):
                         prior_pred=prior_pred,
                     )
                 else:
-                    batch.token_keep = self._plan_background_keep(batch, noisy_latents)
-                    try:
-                        with self.timer('predict_unet'):
-                            noise_pred = self.predict_noise(
-                                noisy_latents=noisy_latents.to(self.device_torch, dtype=dtype),
-                                timesteps=timesteps,
-                                conditional_embeds=conditional_embeds.to(self.device_torch, dtype=dtype),
-                                unconditional_embeds=unconditional_embeds,
-                                batch=batch,
-                                is_primary_pred=True,
-                                **pred_kwargs
-                            )
-                    finally:
-                        # only the primary prediction is thinned; prior and
-                        # preservation passes always see the whole picture
-                        self._token_keep = batch.token_keep
-                        batch.token_keep = None
+                    with self.timer('predict_unet'):
+                        noise_pred = self.predict_noise(
+                            noisy_latents=noisy_latents.to(self.device_torch, dtype=dtype),
+                            timesteps=timesteps,
+                            conditional_embeds=conditional_embeds.to(self.device_torch, dtype=dtype),
+                            unconditional_embeds=unconditional_embeds,
+                            batch=batch,
+                            is_primary_pred=True,
+                            **pred_kwargs
+                        )
                     self._log_background_keep(self._token_keep)
                     self.after_unet_predict()
                     self._mem_diag('after_forward')
@@ -6145,19 +6154,16 @@ class SDTrainer(BaseSDTrainProcess):
                         if doing_preservation and not do_inverted_masked_prior:
                             prior_to_calculate_loss = None
                         
-                        try:
-                            loss = self.calculate_loss(
-                                noise_pred=noise_pred,
-                                noise=noise,
-                                noisy_latents=noisy_latents,
-                                timesteps=timesteps,
-                                batch=batch,
-                                mask_multiplier=mask_multiplier,
-                                prior_pred=prior_to_calculate_loss,
-                                report_prompts=conditioned_prompts,
-                            )
-                        finally:
-                            self._token_keep = None
+                        loss = self.calculate_loss(
+                            noise_pred=noise_pred,
+                            noise=noise,
+                            noisy_latents=noisy_latents,
+                            timesteps=timesteps,
+                            batch=batch,
+                            mask_multiplier=mask_multiplier,
+                            prior_pred=prior_to_calculate_loss,
+                            report_prompts=conditioned_prompts,
+                        )
                     self._mem_diag('after_loss')
 
                     if do_dop or self.train_config.blank_prompt_preservation:

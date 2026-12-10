@@ -9,7 +9,7 @@ import torch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from toolkit.token_thinning import (  # noqa: E402
-    BackgroundKeep, apply_keep_weight, keep_share, plan_background_keep, step_generator,
+    BackgroundKeep, apply_keep_weight, keep_share, plan_background_keep, preservation_mse_kept, step_generator,
 )
 
 
@@ -262,3 +262,46 @@ def test_bind_off_is_noop():
     t, bind = _fake_trainer(train=dict(background_kept=None), arch="sdxl")
     bind(t)
     assert not hasattr(t, "_background_keep_stats")
+
+
+# ---------------------------------------------------------------- one plan per step, preservation loss
+
+def test_first_select_fixes_the_set_for_every_pass():
+    plan = plan_background_keep(_person(), (32, 32), 2, 0.25, step_generator(0, 1))
+    a = plan.select(text_len=3, round_to=32)          # prior pass: blank prompt
+    b = plan.select(text_len=27, round_to=32)         # primary: a longer caption
+    assert b is a
+    none_plan = plan_background_keep(_person(), (32, 32), 2, 0.9, step_generator(0, 1))
+    assert none_plan.select(text_len=20, round_to=256) is None
+    assert none_plan.select(text_len=0, round_to=1) is None   # stays whole for the step
+
+
+def test_preservation_mse_kept_unbiased():
+    torch.manual_seed(4)
+    s, r = torch.randn(1, 4, 32, 32), torch.randn(1, 4, 32, 32)
+    full = torch.nn.functional.mse_loss(s, r)
+    acc, n = 0.0, 400
+    for step in range(n):
+        plan = plan_background_keep(_person(), (32, 32), 2, 0.25, step_generator(1, step))
+        keep = plan.select(text_len=0, round_to=1)
+        drop = torch.ones(256, dtype=torch.bool)
+        drop[keep] = False
+        dm = drop.view(1, 1, 16, 16).repeat_interleave(2, 2).repeat_interleave(2, 3)
+        # what the thinned passes return: zeros on dropped rows in both
+        acc += float(preservation_mse_kept(s.masked_fill(dm, 0), r.masked_fill(dm, 0), plan.loss_weight(True)))
+    assert acc / n == pytest.approx(float(full), rel=0.03)
+
+
+def test_krea2_prior_and_primary_share_tokens_across_text_lengths():
+    from extensions_built_in.diffusion_models.krea2.src.pipeline import predict_velocity
+    dit = _tiny_dit()
+    lat = torch.randn(1, 4, 32, 32)
+    plan = plan_background_keep(_person(), (32, 32), 2, 0.25, step_generator(0, 9))
+    with torch.no_grad():
+        blank = predict_velocity(dit, lat, torch.tensor([0.5]), torch.randn(1, 2, 32),
+                                 torch.ones(1, 2, dtype=torch.long), token_keep=plan)
+        cap = predict_velocity(dit, lat, torch.tensor([0.5]), torch.randn(1, 30, 32),
+                               torch.ones(1, 30, dtype=torch.long), token_keep=plan)
+    zb = (blank.abs().sum(1) == 0)
+    zc = (cap.abs().sum(1) == 0)
+    assert torch.equal(zb, zc) and bool(zb.any())

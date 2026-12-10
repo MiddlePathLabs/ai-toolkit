@@ -2,8 +2,9 @@
 
 Every subject token runs, along with a ring ``RING`` tokens wide around the subject. Of the rest of the background, a
 fresh random share runs each step: enough context for the subject's attention (its light and its blending), at a
-fraction of the cost. Each kept token keeps its own RoPE position. Only the primary prediction is thinned. Prior and
-preservation passes (blank-prompt / DOP) still see the whole picture.
+fraction of the cost. Each kept token keeps its own RoPE position. One plan serves the whole step: the prior, primary
+and preservation (blank-prompt / DOP) passes all run the same kept tokens, and the preservation MSE is keep-weighted
+like the main loss.
 
 The loss covers the kept tokens. By default (``background_kept_reweight: true``) each kept background token is weighted
 by 1 / (its share kept), and the per-picture denominator stays the full picture's. The objective therefore matches the
@@ -65,6 +66,7 @@ class BackgroundKeep:
         self.n_tokens = self.grid[0] * self.grid[1]
         self.keep: Optional[torch.Tensor] = None          # set by select(); None = every token runs
         self.n_bg_kept = len(order)
+        self._selected = False
 
     @property
     def n_core(self) -> int:
@@ -76,7 +78,11 @@ class BackgroundKeep:
 
     def select(self, text_len: int, round_to: int = 1) -> Optional[torch.Tensor]:
         """The sorted image-token indices to run (on the CPU), or None when every token would run. The count is rounded
-        up so that ``text_len`` + kept is a multiple of ``round_to``."""
+        up so that ``text_len`` + kept is a multiple of ``round_to``. The first call fixes the set: every later pass of
+        the step (prior, primary, preservation) gets the same tokens, whatever its own text length."""
+        if self._selected:                                # one set per step, whichever pass asks first
+            return self.keep
+        self._selected = True
         want = self.n_core + int(round(self.frac * self.n_bg))
         if round_to > 1:
             total = -(-(want + int(text_len)) // round_to) * round_to
@@ -129,6 +135,14 @@ def plan_background_keep(person: torch.Tensor, latent_hw: tuple, patch: int, fra
         return None
     order = bg_idx[torch.randperm(bg_idx.numel(), generator=generator)]
     return BackgroundKeep(core, order, frac, (ht, wt), patch)
+
+
+def preservation_mse_kept(student: torch.Tensor, reference: torch.Tensor, keep_weight: torch.Tensor) -> torch.Tensor:
+    """The preservation MSE of two thinned predictions: keep-weighted squared error over every element, so it estimates
+    the whole picture's mean without bias (reweight) and matches it when nothing was dropped."""
+    se = (student.float() - reference.detach().float()).pow(2)
+    w = keep_weight.to(device=se.device, dtype=torch.float32).expand(se.shape)
+    return (se * w).mean()
 
 
 def apply_keep_weight(visual_weights, normalization_weights, keep_weight, loss_shape, device):
