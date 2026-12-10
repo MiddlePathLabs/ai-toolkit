@@ -10,6 +10,7 @@ Adapted files, each with an origin note in its docstring:
                                     families/block_profile.py (weight_stats)
   scripts/lora_resize.py          - from src/fizgig/families/extract.py
   scripts/lora_profile.py         - from src/fizgig/families/block_profile.py
+  toolkit/mask_checks.py          - from src/fizgig/dataset/masks.py (mask_problem, aspect_ok)
   Identity isolation (see docs/identity_isolation_reference.md)
 
 Changes: rewritten for this codebase's key formats, dataset and compile plumbing;

@@ -26,6 +26,7 @@ from toolkit.dataloader_mixins import (
     _cache_model_identity, _latent_cache_model_identity, compute_auto_frame_count,
 )
 from toolkit.lazy_file_list import LazyFileList, ItemSDView
+from toolkit.mask_checks import check_dataset_masks
 from toolkit.size_database import SizeDatabase
 from toolkit.print import print_acc
 from toolkit.h3_audio_only import (
@@ -934,6 +935,10 @@ class AiToolkitDataset(LatentCachingMixin, ControlCachingMixin, CLIPCachingMixin
         # fail fast on files that would train on an empty caption
         validate_dataset_captions(
             kept_paths, caption_dict, dataset_config, dataset_path
+        )
+        # check each mask once; items whose mask is unusable train unmasked (toolkit/mask_checks.py)
+        item_kwargs['mask_rejected'] = check_dataset_masks(
+            kept_paths, widths.tolist(), heights.tolist(), is_video.tolist(), dataset_config, log=print_acc,
         )
 
         # handle x axis flips

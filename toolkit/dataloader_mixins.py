@@ -2238,6 +2238,8 @@ class MaskFileItemDTOMixin:
         self.use_alpha_as_mask: bool = False
         dataset_config: 'DatasetConfig' = kwargs.get('dataset_config', None)
         self.mask_min_value = dataset_config.mask_min_value
+        # set when the dataset build rejected this item's mask (toolkit/mask_checks.py): it trains unmasked
+        self.mask_rejected_reason: Union[str, None] = (kwargs.get('mask_rejected') or {}).get(kwargs.get('path'))
         if dataset_config.alpha_mask:
             self.use_alpha_as_mask = True
             self.mask_path = kwargs.get('path', None)
@@ -2255,23 +2257,30 @@ class MaskFileItemDTOMixin:
                     break
 
     def load_mask_image(self: 'FileItemDTO'):
-        try:
-            img = Image.open(self.mask_path)
-            img = exif_transpose(img)
-        except Exception as e:
-            print_acc(f"Error: {e}")
-            print_acc(f"Error loading image: {self.mask_path}")
-
-        if self.use_alpha_as_mask:
+        img = None
+        if not self.mask_rejected_reason:
+            try:
+                img = Image.open(self.mask_path)
+                img = exif_transpose(img)
+            except Exception as e:
+                print_acc(f"Error: {e}")
+                print_acc(f"Error loading mask: {self.mask_path}; training this item unmasked")
+                img = None
+        unmasked = img is None
+        if unmasked:
+            # unusable mask: all white = unmasked, sized like the picture so the rest of the path is unchanged
+            img = Image.new('RGB', (self.scale_to_width, self.scale_to_height), (255, 255, 255))
+        elif self.use_alpha_as_mask:
             # pipeline expectws an rgb image so we need to put alpha in all channels
-            np_img = np.array(img)
+            # (LA / PA / palette-with-transparency become RGBA first so the alpha is channel 3)
+            np_img = np.array(img.convert('RGBA'))
             np_img[:, :, :3] = np_img[:, :, 3:]
 
             np_img = np_img[:, :, :3]
             img = Image.fromarray(np_img)
 
         img = img.convert('RGB')
-        if self.dataset_config.invert_mask:
+        if self.dataset_config.invert_mask and not unmasked:
             img = ImageOps.invert(img)
         w, h = img.size
         fix_size = False
