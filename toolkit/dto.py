@@ -94,9 +94,6 @@ class DTO(torch.Tensor):
         # a plain tensor (ours does: every op unwraps), so copy the plain main
         # tensor and the extras ourselves. LazyFileList.get_for_load deep-copies
         # pinned items, which hold DTO latents under an in-memory latent cache.
-        found = memo.get(id(self))
-        if found is not None:
-            return found
         with torch._C.DisableTorchFunctionSubclass():
             # a DTO is an alias of the tensor it wraps (never an autograd leaf),
             # so torch's leaf-only rule would refuse every DTO that requires
@@ -105,8 +102,12 @@ class DTO(torch.Tensor):
             main = self.tensor.detach().clone(memory_format=torch.preserve_format)
         if requires_grad:
             main.requires_grad_(True)
-        new = DTO(main, **copy.deepcopy(self._dto_extras, memo))
+        # register before copying the extras: copy.deepcopy only records the
+        # result after __deepcopy__ returns, so an extra that refers back to
+        # this DTO would otherwise recurse forever
+        new = DTO(main)
         memo[id(self)] = new
+        new._dto_extras.update(copy.deepcopy(self._dto_extras, memo))
         return new
 
     def map(self, fn):

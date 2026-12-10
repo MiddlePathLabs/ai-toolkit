@@ -241,3 +241,76 @@ def test_real_dataset_build_passes_rejections_to_items(tmp_path, capsys):
     assert float(by_path[bad].mask_tensor.min()) == pytest.approx(1.0)
     assert by_path[good].mask_rejected_reason is None
     assert float(by_path[good].mask_tensor.min()) == pytest.approx(0.0, abs=0.02)
+
+
+# ---------------------------------------------------------------- min cover knob, decode, lookup
+
+def _sparse_mask(path, size=128, side=8):
+    a = np.zeros((size, size), dtype=np.uint8)
+    a[:side, :side] = 255  # 0.39% white, below the default MIN_COVER
+    Image.fromarray(a, "L").save(path)
+    return str(path)
+
+
+def test_min_cover_can_be_lowered_or_turned_off(tmp_path):
+    m = _sparse_mask(tmp_path / "m.png")
+    assert "all black" in mask_problem(m, (128, 128))
+    assert mask_problem(m, (128, 128), min_cover=0.001) == ""
+    assert mask_problem(m, (128, 128), min_cover=0) == ""
+
+
+def test_dataset_pass_reads_mask_min_cover(tmp_path):
+    imgs, masks = tmp_path / "img", tmp_path / "masks"
+    imgs.mkdir()
+    masks.mkdir()
+    img = _save(imgs / "a.jpg", (128, 128), mode="RGB", value=(1, 2, 3))
+    _sparse_mask(masks / "a.png")
+    dc = _DC(mask_path=str(masks))
+    assert check_dataset_masks([img], [128], [128], [False], dc, log=lambda *_: None)
+    dc.mask_min_cover = 0
+    assert check_dataset_masks([img], [128], [128], [False], dc, log=lambda *_: None) == {}
+
+
+def test_dataset_config_mask_min_cover(tmp_path):
+    from toolkit.config_modules import DatasetConfig
+
+    assert DatasetConfig(dataset_path=str(tmp_path)).mask_min_cover is None
+    assert DatasetConfig(dataset_path=str(tmp_path), mask_min_cover="0.002").mask_min_cover == 0.002
+
+
+def test_off_check_still_rejects_corrupt_file(tmp_path):
+    good = tmp_path / "g.png"
+    _save(good, (128, 128))
+    bad = tmp_path / "m.png"
+    bad.write_bytes(good.read_bytes()[:60])  # header intact, pixel data cut off
+    assert "can't be read" in mask_problem(str(bad), (128, 128), min_cover=0)
+
+
+def test_large_jpeg_mask_coverage_through_draft(tmp_path):
+    a = np.zeros((512, 512), dtype=np.uint8)
+    a[:, :256] = 255  # half white
+    p = tmp_path / "m.jpg"
+    Image.fromarray(a, "L").save(p, quality=95)
+    assert mask_problem(str(p), (1024, 1024)) == ""
+    with Image.open(p) as im:
+        im.draft(im.mode, (128, 128))
+        im.load()
+        from toolkit.mask_checks import mask_coverage
+        assert mask_coverage(im) == pytest.approx(0.5, abs=0.02)
+
+
+def test_exif_rotated_mask_is_accepted(tmp_path):
+    # stored 64x128 with "rotate 90" EXIF: the picture is 128x64 once upright
+    p = tmp_path / "m.jpg"
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    Image.new("L", (64, 128), 255).save(p, exif=exif.tobytes())
+    assert mask_problem(str(p), (128, 64)) == ""
+    assert mask_problem(str(p), (64, 128)) == ""
+
+
+def test_mask_exts_match_loader_list():
+    from toolkit.dataloader_mixins import img_ext_list
+    from toolkit.mask_checks import MASK_EXTS
+
+    assert MASK_EXTS == img_ext_list

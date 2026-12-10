@@ -18,6 +18,13 @@ def test_pass_complete_only_at_end_of_pass():
     assert not done(_loader(0))
     assert not done({"sampler": None})
     assert not done({"sampler": {"cursor": 0, "indices": None}})
+
+
+def test_pass_complete_for_one_item_dataset():
+    done = BaseSDTrainProcess._saved_pass_complete
+    assert done(_loader(1, n=1))
+    assert not done(_loader(0, n=1))
+    assert not done(_loader(0, n=0))
     assert not done({"sampler": {"cursor": 0, "indices": []}})
     assert not done(None)
 

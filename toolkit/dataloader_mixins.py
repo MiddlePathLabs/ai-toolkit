@@ -29,6 +29,7 @@ from toolkit.config_modules import ControlTypes
 from toolkit.control_generator import ControlGenerator
 from toolkit.dto import DTO, DISK_PREFIX
 from toolkit.lazy_file_list import LazyFileList, PathTable, add_control_path_to_file_item
+from toolkit.mask_checks import find_mask
 from toolkit.metadata import get_meta_for_safetensors
 from toolkit.models.pixtral_vision import PixtralVisionImagePreprocessorCompatible
 from toolkit.prompt_utils import inject_trigger_into_prompt
@@ -2245,16 +2246,9 @@ class MaskFileItemDTOMixin:
             self.mask_path = kwargs.get('path', None)
             self.has_mask_image = True
         elif dataset_config.mask_path is not None:
-            # find the control image path
-            mask_path = dataset_config.mask_path if dataset_config.mask_path is not None else dataset_config.alpha_mask
-            # we are using control images
-            img_path = kwargs.get('path', None)
-            file_name_no_ext = os.path.splitext(os.path.basename(img_path))[0]
-            for ext in img_ext_list:
-                if os.path.exists(os.path.join(mask_path, file_name_no_ext + ext)):
-                    self.mask_path = os.path.join(mask_path, file_name_no_ext + ext)
-                    self.has_mask_image = True
-                    break
+            # same lookup the dataset-build mask check uses (toolkit/mask_checks.py)
+            self.mask_path = find_mask(kwargs.get('path', None), dataset_config.mask_path)
+            self.has_mask_image = self.mask_path is not None
 
     def load_mask_image(self: 'FileItemDTO'):
         img = None

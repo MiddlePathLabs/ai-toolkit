@@ -179,6 +179,8 @@ def test_latent_key_gains_tag_only_for_fixed_files(tmp_path):
 def test_color_fix_defaults_off_for_paired_datasets(tmp_path):
     from toolkit.config_modules import DatasetConfig
 
+    assert DatasetConfig(dataset_path=str(tmp_path), control_from_same_folder=True).color_fix is False
+
     assert DatasetConfig(dataset_path=str(tmp_path)).color_fix is True
     assert DatasetConfig(dataset_path=str(tmp_path), control_path=str(tmp_path)).color_fix is False
     assert DatasetConfig(dataset_path=str(tmp_path), inpaint_path=str(tmp_path)).color_fix is False

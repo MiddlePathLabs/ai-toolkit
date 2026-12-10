@@ -248,6 +248,7 @@ def main(argv=None):
                         "of the squared norm, e.g. 0.95")
     p.add_argument("--dtype", choices=sorted(_DTYPES), default=None, help="output dtype (default: source's)")
     p.add_argument("--device", default="cpu", help="device for the SVDs (cuda speeds up LoKR/LoHa)")
+    p.add_argument("--force", action="store_true", help="overwrite the output file if it exists")
     a = p.parse_args(argv)
     if a.rank < 1:
         p.error("--rank must be >= 1")
@@ -255,6 +256,8 @@ def main(argv=None):
         p.error("--min-energy must be in (0, 1]")
     if os.path.abspath(a.source) == os.path.abspath(a.output):
         p.error("output must differ from source")
+    if os.path.exists(a.output) and not a.force:
+        p.error(f"{a.output} exists; pass --force to overwrite it")
     return resize(a.source, a.output, a.rank, a.rank_for, a.scale, a.drop,
                   _DTYPES.get(a.dtype), a.device, a.min_energy)
 

@@ -13,7 +13,7 @@ A rejected picture trains unmasked (an all-white mask), whatever the batch size.
 counted here, not changed.
 
 Idea and thresholds from Fizgig ``dataset/masks.py`` (``mask_problem``, ``aspect_ok``), Apache-2.0; see
-``licenses/FIZGIG-NOTICE.txt``. Reimplemented for this loader's mask semantics (RGB -> L, ``invert_mask``, alpha).
+``docs/licenses/Fizgig-NOTICE.txt``. Reimplemented for this loader's mask semantics (RGB -> L, ``invert_mask``, alpha).
 """
 from __future__ import annotations
 
@@ -22,9 +22,9 @@ from typing import Dict, Iterable, Optional, Sequence, Tuple
 
 import numpy as np
 from PIL import Image
-from PIL.ImageOps import exif_transpose
 
-MIN_COVER = 0.01          # mean brightness (0-1) below this: the mask leaves nothing to train on
+MIN_COVER = 0.01          # default mean brightness (0-1) below which a mask leaves nothing to train on;
+                          # a dataset can lower it (mask_min_cover, 0 turns the check off) for sparse masks
 ASPECT_TOLERANCE = 0.02   # relative aspect-ratio difference allowed between a mask and its picture
 MASK_EXTS = ['.jpg', '.jpeg', '.png', '.webp']  # same list the loader searches (dataloader_mixins.img_ext_list)
 
@@ -72,25 +72,28 @@ def mask_problem(
     *,
     alpha: bool = False,
     invert: bool = False,
+    min_cover: float = MIN_COVER,
 ) -> str:
     """Why this mask can't be used for a picture of image_size (w, h), or "" when it can.
     alpha: mask_path is the picture itself and its alpha channel is the mask."""
     try:
         with Image.open(mask_path) as im:
-            im.load()
-            img = exif_transpose(im)
-            if img is None:
-                img = im
+            # Mode, size and transparency come from the header. aspect_ok accepts either orientation and a
+            # rotation doesn't change the mean, so EXIF rotation is irrelevant here and no transpose is needed.
             if alpha:
-                if not _has_alpha(img):
+                if not _has_alpha(im):
                     return "has no alpha channel (alpha_mask is set)"
-            elif not aspect_ok(img.size, image_size):
-                return (f"is {img.size[0]}x{img.size[1]}, not the shape of its {image_size[0]}x{image_size[1]} picture "
+            elif not aspect_ok(im.size, image_size):
+                return (f"is {im.size[0]}x{im.size[1]}, not the shape of its {image_size[0]}x{image_size[1]} picture "
                         f"(cropped after the mask was made?)")
-            cover = mask_coverage(img, alpha=alpha, invert=invert)
+            if min(im.size) >= 64:
+                # JPEG decodes straight at 1/4 size (a no-op for other formats); the mean barely moves
+                im.draft(im.mode, (im.size[0] // 4, im.size[1] // 4))
+            im.load()  # a truncated or corrupt file fails here, even with the coverage check off
+            cover = mask_coverage(im, alpha=alpha, invert=invert) if min_cover > 0 else None
     except Exception as e:  # noqa: BLE001 - any failure to read means unusable
         return f"can't be read ({type(e).__name__}: {e})"
-    if cover < MIN_COVER:
+    if cover is not None and cover < min_cover:
         return f"is (almost) all black (mean {cover:.4f}) - it leaves nothing to train on"
     return ""
 
@@ -110,6 +113,8 @@ def check_dataset_masks(
     if not alpha and mask_dir is None:
         return {}
     invert = bool(getattr(dataset_config, "invert_mask", False))
+    min_cover = getattr(dataset_config, "mask_min_cover", None)
+    min_cover = MIN_COVER if min_cover is None else float(min_cover)
 
     rejected: Dict[str, str] = {}
     missing = 0
@@ -124,7 +129,7 @@ def check_dataset_masks(
             missing += 1
             continue
         checked += 1
-        reason = mask_problem(mask, (int(w), int(h)), alpha=alpha, invert=invert)
+        reason = mask_problem(mask, (int(w), int(h)), alpha=alpha, invert=invert, min_cover=min_cover)
         if reason:
             rejected[path] = reason
 

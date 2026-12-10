@@ -24,7 +24,7 @@ Only the training draw changes; sampling and previews keep the model's settings.
 number, which resume restores, so a resumed run continues on the same schedule.
 
 Idea and schedule syntax from Fizgig ``moss_image/driver.py`` (``_share``, ``mu_for_clean_share``), Apache-2.0; see
-``licenses/FIZGIG-NOTICE.txt``. Reimplemented for this sampler's grid and both timestep types.
+``docs/licenses/Fizgig-NOTICE.txt``. Reimplemented for this sampler's grid and both timestep types.
 """
 from __future__ import annotations
 
@@ -229,12 +229,13 @@ def bind_low_noise_share_schedule(train_config: Any, sd: Any, optimizer_runtime:
         probe.__dict__.update(vars(train_config))
         probe.low_noise_share = schedule.at(1)[0]
         bind_low_noise_share(probe, sd)
-        default = None
-    else:
+    bound = LowNoiseShareSchedule(schedule, timestep_type, train_config, getattr(sd, "noise_scheduler", None))
+    default = None
+    if timestep_type == "trunc_logit_normal":
+        # on the scheduler's own grid, the same one the per-epoch solve uses
         default = low_noise_share_of_logit_loc(
             float(train_config.timestep_logit_loc), float(train_config.timestep_logit_scale),
-            float(train_config.timestep_sigma_cutoff), float(train_config.timestep_uniform_frac))
-    bound = LowNoiseShareSchedule(schedule, timestep_type, train_config, getattr(sd, "noise_scheduler", None))
+            float(train_config.timestep_sigma_cutoff), float(train_config.timestep_uniform_frac), bound._total)
     # solve both ends now (a slide lies between them) so an unreachable share fails here, not mid-run
     for share in (schedule.first, schedule.rest):
         bound._overrides(share)

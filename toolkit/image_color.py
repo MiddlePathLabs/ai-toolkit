@@ -9,7 +9,7 @@ converts such a picture to sRGB with its embedded profile.
 above 255, so a 16-bit grey PNG trains as solid white.
 
 Ported from Fizgig's utils/upright.py (srgb, eight_bit; Apache-2.0,
-Copyright 2026 Peter Neill; see licenses/FIZGIG-NOTICE.txt).
+Copyright 2026 Peter Neill; see docs/licenses/Fizgig-NOTICE.txt).
 
 ``color_fix_tag`` says whether a file needs either fix without decoding its
 pixels (PIL reads only the header), so the latent cache key can change for

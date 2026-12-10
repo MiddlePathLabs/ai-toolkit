@@ -85,17 +85,29 @@ def profile(path, device="cpu"):
     ks = [k for k in KS if k < max_rank] + [max_rank]
     total = sum(float(r["s2"].sum()) for r in rows) or 1e-30
 
+    def kept(sel):
+        # kept[k - 1] = energy of the top k components of every module in sel (a module of
+        # rank < k keeps all of its own)
+        out = torch.zeros(max_rank, dtype=torch.float64)
+        for r in sel:
+            c = torch.cumsum(r["s2"].double(), 0)
+            m = min(len(c), max_rank)
+            out[:m] += c[:m]
+            if 0 < m < max_rank:
+                out[m:] += c[-1]
+        return out
+
     def curve(sel):
         tot = sum(float(r["s2"].sum()) for r in sel) or 1e-30
-        return {k: sum(float(r["s2"][:k].sum()) for r in sel) / tot for k in ks}
+        k_sums = kept(sel)
+        return {k: float(k_sums[k - 1]) / tot for k in ks}
 
+    share = kept(rows) / total
     rank_for = {}
     for t in THRESHOLDS:
-        rank_for[str(t)] = next(
-            (k for k in range(1, max_rank + 1)
-             if sum(float(r["s2"][:k].sum()) for r in rows) / total >= t),
-            max_rank,
-        )
+        # first k whose share reaches t (searchsorted on the non-decreasing curve)
+        k = int(torch.searchsorted(share, torch.tensor(float(t), dtype=torch.float64)).item()) + 1
+        rank_for[str(t)] = min(k, max_rank)
 
     # per module: the smallest rank that keeps t of that module (the whole-LoRA
     # figure above is weighted toward the largest modules)

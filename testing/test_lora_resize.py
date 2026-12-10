@@ -264,3 +264,18 @@ def test_plain_lora_metadata_left_alone(tmp_path):
     with safe_open(str(dst), "pt") as f:
         meta = f.metadata()
     assert meta["ss_network_args"] == '{"conv_dim": 4}'
+
+
+def test_cli_refuses_to_overwrite_without_force(tmp_path):
+    from lora_resize import main
+
+    src, dst = tmp_path / "in.safetensors", tmp_path / "out.safetensors"
+    g = torch.Generator().manual_seed(14)
+    save_file({"m.a.lora_A.weight": torch.randn(4, 8, generator=g),
+               "m.a.lora_B.weight": torch.randn(8, 4, generator=g)}, str(src))
+    dst.write_bytes(b"keep me")
+    with pytest.raises(SystemExit):
+        main([str(src), str(dst), "--rank", "2"])
+    assert dst.read_bytes() == b"keep me"
+    main([str(src), str(dst), "--rank", "2", "--force"])
+    assert set(load_file(str(dst))) == {"m.a.lora_A.weight", "m.a.lora_B.weight"}

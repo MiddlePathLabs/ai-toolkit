@@ -212,3 +212,27 @@ def test_unreachable_share_fails_at_bind_not_mid_run():
     cfg = _cfg(low_noise_share_schedule="11:7:95", timestep_uniform_frac=0.2)
     with pytest.raises(ValueError, match="out of reach"):
         bind_low_noise_share_schedule(cfg, _sd(), _runtime())
+
+
+# ---------------------------------------------------------------- pinned values and edge cases
+
+def test_share_of_logit_loc_is_pinned():
+    # guards the snapped-grid index j = ceil(total * 0.5) - 1: the Monte-Carlo check above is too loose to see it
+    assert low_noise_share_of_logit_loc(-1.09) == pytest.approx(0.11107306378546539, abs=1e-9)
+    assert low_noise_share_of_logit_loc(-1.09, total=500) == pytest.approx(0.11032690370625077, abs=1e-9)
+
+
+def test_flat_schedule_refresh_never_halves_lr():
+    s = parse_share_schedule("11:2:11:4:3")
+    assert all(s.at(e) == (pytest.approx(0.11), False) for e in range(1, 16))
+
+
+def test_bind_log_uses_the_scheduler_grid(monkeypatch):
+    import toolkit.low_noise_schedule as lns
+    lines = []
+    monkeypatch.setattr(lns, "print_acc", lambda msg: lines.append(msg))
+    sched = CustomFlowMatchEulerDiscreteScheduler(num_train_timesteps=500, shift=1.0, use_dynamic_shifting=False)
+    cfg = _cfg(timestep_logit_loc=-1.09)
+    bind_low_noise_share_schedule(cfg, _sd(sched), _runtime())
+    expected = low_noise_share_of_logit_loc(-1.09, total=500)
+    assert f"gives {expected:.1%}" in lines[-1]

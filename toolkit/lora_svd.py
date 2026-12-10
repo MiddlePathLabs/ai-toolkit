@@ -9,7 +9,7 @@ are full rank in general, so they are built densely and SVD'd.
 Used by scripts/lora_resize.py (rank reduction) and scripts/lora_profile.py
 (per-block size and rank usage). Method ported from Fizgig's
 families/extract.py and families/block_profile.py (Apache-2.0, Copyright 2026
-Peter Neill; see licenses/FIZGIG-NOTICE.txt); the key handling here is format-agnostic instead of per-model.
+Peter Neill; see docs/licenses/Fizgig-NOTICE.txt); the key handling here is format-agnostic instead of per-model.
 """
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ import torch
 # down/up suffix pairs, in the naming styles a file can use
 _PAIR_STYLES = {
     "lora_down": "lora_up",   # kohya / LyCORIS LoCon
-    "lora_A": "lora_B",       # PEFT / diffusers / ai-toolkit
+    "lora_A": "lora_B",       # diffusers / ai-toolkit (raw PEFT state dicts add .default; not read)
 }
 _DOWN_RE = re.compile(r"^(.*)\.(lora_down|lora_A)\.weight$")
 _LOKR_RE = re.compile(r"^(.*)\.lokr_(w1|w1_a|w2|w2_a)$")

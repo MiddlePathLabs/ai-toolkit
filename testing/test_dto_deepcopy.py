@@ -65,3 +65,11 @@ def test_deepcopy_of_grad_dto_is_detached_from_the_source_graph():
     assert c.requires_grad and c.k == 1
     c.tensor.sum().backward()
     assert base.grad is None  # gradients never flow back into the original
+
+
+def test_deepcopy_handles_extras_that_refer_back():
+    d = DTO(torch.zeros(2))
+    d.set("parts", [d])
+    c = copy.deepcopy(d)
+    assert c is not d
+    assert c.parts[0] is c

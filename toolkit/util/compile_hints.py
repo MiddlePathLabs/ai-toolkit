@@ -13,7 +13,7 @@ without the LoRA, trigger-free captions of another length) can keep it from
 settling. Fizgig measured this on MOSS-Image with 25 picture sizes: 81
 recompiles in the first 26 steps fell to 4 for a whole 2-epoch test (Fizgig
 v9.3.0 release notes; idea ported from fizgig/families/compile.py, Apache-2.0,
-Copyright 2026 Peter Neill; see licenses/FIZGIG-NOTICE.txt).
+Copyright 2026 Peter Neill; see docs/licenses/Fizgig-NOTICE.txt).
 
 ``compile_dynamic: true`` (our default) already treats every size as dynamic
 and does not need this hint: a toy-block GPU check over 10 sequence lengths
@@ -93,4 +93,11 @@ def seq_dynamic_pre_hook(_module, args, kwargs):
 
 def attach_seq_dynamic_hook(module: torch.nn.Module):
     """Register the hook on a (compiled) block; returns the hook handle."""
+    dynamo = getattr(torch, "_dynamo", None)
+    if not callable(getattr(dynamo, "maybe_mark_dynamic", None)):
+        # fail at setup, not as an AttributeError on the first training forward
+        raise RuntimeError(
+            f"compile_dynamic: \"seq\" needs torch._dynamo.maybe_mark_dynamic, which torch {torch.__version__} "
+            f"does not provide; use compile_dynamic true or false."
+        )
     return module.register_forward_pre_hook(seq_dynamic_pre_hook, with_kwargs=True)

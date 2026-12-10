@@ -2111,12 +2111,16 @@ class DatasetConfig:
         # ProPhoto, CMYK) to sRGB and 16-bit greyscale to 8-bit instead of clipping
         # it white (toolkit/image_color.py); only affected files change cache keys
         # Default: on, except for datasets with paired inputs (control, inpaint,
-        # unconditional, clip images), which are decoded without the fix - a
-        # converted target against an unconverted control would shift colour
-        # between them.
+        # unconditional, clip images, controls from the same folder), which are
+        # decoded without the fix - a converted target against an unconverted
+        # control would shift colour between them.
+        # Generated controls (`controls`: depth, pose, ...) and auxiliary caches
+        # are computed from the stored, unconverted pixels; they carry structure,
+        # not colour, so they don't turn the default off.
         _paired_inputs = [
             k for k in ('control_path', 'control_path_1', 'control_path_2', 'control_path_3',
-                        'inpaint_path', 'unconditional_path', 'clip_image_path')
+                        'inpaint_path', 'unconditional_path', 'clip_image_path',
+                        'control_from_same_folder')
             if kwargs.get(k)
         ]
         _color_fix = kwargs.get('color_fix', None)
@@ -2134,6 +2138,10 @@ class DatasetConfig:
                                                   None)  # path where matching unconditional images are located
         self.invert_mask: bool = kwargs.get('invert_mask', False)  # invert mask
         self.mask_min_value: float = kwargs.get('mask_min_value', 0.0)  # min value for . 0 - 1
+        # masks whose mean brightness (0-1) is below this are rejected at dataset build and train unmasked
+        # (toolkit/mask_checks.py). None = the default 0.01; lower it for thin subjects, 0 turns the check off.
+        _min_cover = kwargs.get('mask_min_cover', None)
+        self.mask_min_cover: Optional[float] = None if _min_cover is None else float(_min_cover)
         self.poi: Union[str, None] = kwargs.get('poi', None)
         if self.poi is not None:
             raise ValueError("poi is deprecated and is no longer supported")

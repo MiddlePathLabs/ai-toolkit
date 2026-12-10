@@ -85,3 +85,34 @@ def test_model_config_accepts_seq():
     cfg = ModelConfig(name_or_path="x", compile_dynamic="seq")
     assert cfg.compile_dynamic == SEQ_MODE
     assert ModelConfig(name_or_path="x").compile_dynamic is True
+
+
+@pytest.mark.parametrize("value", ["sequence", "seq_len", "Seq"])
+def test_normalize_seq_aliases(value):
+    assert normalize_compile_dynamic(value) == SEQ_MODE
+
+
+@pytest.mark.parametrize("value,expected", [("yes", True), ("1", True), ("no", False), ("0", False)])
+def test_normalize_bool_aliases(value, expected):
+    assert normalize_compile_dynamic(value) is expected
+
+
+def test_hook_never_marks_batch_axis():
+    x = torch.zeros(7, 7, 16)             # batch size equals sequence length
+    seq_dynamic_pre_hook(None, (x,), {})
+    assert _weak_dims(x) == {1}
+
+
+def test_hook_skips_length_one_sequences():
+    x = torch.zeros(2, 1, 16)             # a length-1 axis must stay static (it would specialize anyway)
+    pooled = torch.zeros(2, 1)
+    seq_dynamic_pre_hook(None, (x, pooled), {})
+    assert _weak_dims(x) == set()
+    assert _weak_dims(pooled) == set()
+
+
+def test_attach_fails_fast_without_maybe_mark_dynamic(monkeypatch):
+    import torch._dynamo
+    monkeypatch.delattr(torch._dynamo, "maybe_mark_dynamic")
+    with pytest.raises(RuntimeError, match="maybe_mark_dynamic"):
+        attach_seq_dynamic_hook(torch.nn.Identity())
