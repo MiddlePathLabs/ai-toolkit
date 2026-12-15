@@ -18,6 +18,7 @@ SaveFormat = Literal['safetensors', 'diffusers']
 # on any other arch the first sample crashes on the missing network.
 # toolkit/admission.py keeps a stdlib-only copy of this tuple.
 ASSISTANT_LORA_ARCHS = (
+    "ideogram4.6",
     "flux",
     "minimax_h3",
     "minimax_h3_image",

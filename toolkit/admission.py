@@ -82,6 +82,7 @@ RULE_IDENTITY_ISOLATION = "admission.identity_isolation"
 # Mirror of toolkit.config_modules.ASSISTANT_LORA_ARCHS (this module must stay
 # stdlib-only, so it cannot import it).
 _ASSISTANT_LORA_ARCHS = frozenset({
+    "ideogram4.6",
     "flux",
     "minimax_h3",
     "minimax_h3_image",

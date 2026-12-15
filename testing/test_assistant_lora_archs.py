@@ -17,6 +17,7 @@ ADAPTER = "owner/repo/adapter.safetensors"
 UI_MODELS = Path(__file__).resolve().parents[1] / "extensions_built_in" / "diffusion_models" / "ui.tsx"
 
 ACCEPTED = [
+    "ideogram4.6",
     "flux",
     "flex1",
     "minimax_h3",
@@ -32,7 +33,7 @@ ACCEPTED = [
     "krea2:turbo",
     "krea2:o_edit_turbo",
 ]
-REJECTED = ["sdxl", "sd1", "wan22_14b", "wan21", "lumina2", "qwen_image", "chroma"]
+REJECTED = ["ideogram4", "sdxl", "sd1", "wan22_14b", "wan21", "lumina2", "qwen_image", "chroma"]
 
 
 def _assistant_lora_errors(arch, adapter=ADAPTER):
