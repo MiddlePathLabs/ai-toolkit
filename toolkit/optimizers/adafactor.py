@@ -1,7 +1,12 @@
 import math
 from typing import List
 import torch
-from toolkit.optimizers.optimizer_utils import copy_stochastic, stochastic_grad_accummulation, runtime_step_scale
+from toolkit.optimizers.optimizer_utils import (
+    copy_stochastic,
+    runtime_step_scale,
+    stochastic_grad_accummulation,
+    update_parameter,
+)
 from optimum.quanto import QBytesTensor
 import random
 
@@ -444,9 +449,11 @@ class Adafactor(torch.optim.Optimizer):
 
         if p.dtype != torch.float32:
             if self.stochastic_rounding:
+                # apply stochastic rounding
                 copy_stochastic(p, p_data_fp32)
             else:
-                p.copy_(p_data_fp32)
+                # round to nearest
+                update_parameter(p, p_data_fp32)
 
     @torch.no_grad()
     def _fused_hook(self, p):
