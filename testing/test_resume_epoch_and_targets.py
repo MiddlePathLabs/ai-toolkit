@@ -1,6 +1,10 @@
-"""Two resume fixes: the epoch counter after a save at the end of a pass, and model-injected
-network_kwargs.target_lin_modules in raw states saved before the network_kwargs copy fix."""
+"""Resume fixes: the epoch counter after a save at the end of a pass, model-injected
+network_kwargs.target_lin_modules in raw states saved before the network_kwargs copy fix, and
+default-off loss/noising sections the UI form strips on save."""
+import copy
 from types import SimpleNamespace
+
+import pytest
 
 from jobs.process.BaseSDTrainProcess import BaseSDTrainProcess
 
@@ -82,3 +86,59 @@ def test_network_config_kwargs_copy_leaves_config_untouched():
     kwargs = dict(nc.network_kwargs or {})
     kwargs["target_lin_modules"] = ["M"]
     assert "target_lin_modules" not in raw["network_kwargs"]
+
+
+# ---------------------------------------------------------------- default-off sections
+
+# what a raw-YAML save keeps and a form save strips (ui jobConfig.ts defaults)
+_OFF = {
+    "depth_consistency": {"loss_weight": 0, "mask_source": "none"},
+    "normal_id": {"loss_weight": 0, "loss_min_t": 0.4, "loss_max_t": 0.8, "preview_only": False,
+                  "model_id": "facebook/sapiens-normal-0.3b", "grad_checkpoint": True},
+    "body_proportion": {"loss_weight": 0, "loss_min_t": 0, "loss_max_t": 1, "include_head": False},
+    "face_id": {"identity_loss_weight": 0, "identity_loss_min_cos": 0.2, "face_model": "buffalo_l"},
+    "subject_mask": {"enabled": False, "sam_size": "small", "background_loss_weight": None},
+    "body_shape": {"loss_weight": 0, "loss_min_t": 0.4, "loss_max_t": 0.8, "loss_min_cos": 0.2},
+    "vae_anchor": {"loss_weight": 0, "loss_min_t": 0, "loss_max_t": 0.5, "vae_model_path": ""},
+}
+_OFF_TRAIN = {
+    "weight_noise": {"enabled": False, "mode": "relative", "sigma": 0.0125},
+    "gradient_noise": {"enabled": False, "mode": "neelakantan", "eta": 0.01},
+}
+
+
+def _full_cfg():
+    cfg = copy.deepcopy({**_cfg(), **_OFF})
+    cfg["train"].update(copy.deepcopy(_OFF_TRAIN))
+    return cfg
+
+
+def test_stripped_default_off_sections_still_match_both_ways():
+    full = _full_cfg()
+    before = copy.deepcopy(full)
+    assert _matches(full, _cfg())
+    assert _matches(_cfg(), full)
+    assert full == before  # neither side is mutated
+
+
+@pytest.mark.parametrize("section,field,value", [
+    ("depth_consistency", "loss_weight", 0.001),
+    ("normal_id", "preview_only", True),
+    ("body_proportion", "loss_weight", 0.1),
+    ("face_id", "identity_loss_weight", 0.1),
+    # off, but a dataset-level weight would train with it
+    ("face_id", "identity_loss_min_cos", 0.3),
+    ("subject_mask", "enabled", True),
+    ("body_shape", "loss_weight", 0.1),
+    ("vae_anchor", "loss_weight", 0.1),
+    ("vae_anchor", "not_a_known_field", 1),
+    ("weight_noise", "enabled", True),
+    ("gradient_noise", "enabled", True),
+])
+def test_changed_section_still_refused(section, field, value):
+    changed = _full_cfg()
+    holder = changed["train"] if section in _OFF_TRAIN else changed
+    holder[section][field] = value
+    assert not _matches(changed, _cfg())
+    assert not _matches(_cfg(), changed)
+    assert not _matches(_full_cfg(), changed)

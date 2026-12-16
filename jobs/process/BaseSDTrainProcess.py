@@ -1306,6 +1306,59 @@ class BaseSDTrainProcess(BaseTrainProcess):
         if not train:
             recipe.pop("train", None)
 
+    # config section -> its class in toolkit.config_modules
+    _DEFAULT_OFF_SECTIONS = {
+        "depth_consistency": "DepthConsistencyConfig",
+        "normal_id": "NormalIDConfig",
+        "body_proportion": "BodyProportionConfig",
+        "face_id": "FaceIDConfig",
+        "subject_mask": "SubjectMaskConfig",
+        "body_shape": "BodyShapeConfig",
+        "vae_anchor": "VAEAnchorConfig",
+    }
+    _DEFAULT_OFF_TRAIN_SECTIONS = {
+        "weight_noise": "WeightNoiseConfig",
+        "gradient_noise": "GradientNoiseConfig",
+    }
+
+    @staticmethod
+    def _drop_default_off_sections(recipe: dict) -> None:
+        """Drop loss/noising sections that parse to the same config as leaving
+        them out. The UI form strips these on save (pruneUntouchedLossBlocks)
+        while a raw-YAML save keeps them, so re-saving a job in the form would
+        otherwise block its resume. A missing section trains like its defaults:
+        all are off, and a dataset-level loss weight builds the default config.
+        A section with any other value, or a key its class does not know, stays.
+
+        Applied to version 0 only, without a new exclusion version: every state
+        with a v4+ digest also carries recipe_config_snapshot, and the gate
+        re-applies these rules to both sides of that."""
+        from toolkit import config_modules
+
+        def _drop(container, sections):
+            for key, class_name in sections.items():
+                if key not in container:
+                    continue
+                section = container[key]
+                if section is not None:
+                    config_class = getattr(config_modules, class_name)
+                    defaults = vars(config_class())
+                    if not isinstance(section, dict) or set(section) - set(defaults):
+                        continue
+                    try:
+                        if vars(config_class(**section)) != defaults:
+                            continue
+                    except (TypeError, ValueError):
+                        continue
+                container.pop(key)
+
+        _drop(recipe, BaseSDTrainProcess._DEFAULT_OFF_SECTIONS)
+        train = recipe.get("train")
+        if isinstance(train, dict):
+            _drop(train, BaseSDTrainProcess._DEFAULT_OFF_TRAIN_SECTIONS)
+            if not train:
+                recipe.pop("train")
+
     @staticmethod
     def _apply_resume_recipe_exclusions(recipe, *, version: int = 0):
         excluded = BaseSDTrainProcess._RESUME_RECIPE_EXCLUSIONS[version]
@@ -1325,6 +1378,8 @@ class BaseSDTrainProcess(BaseTrainProcess):
                         part.pop(field, None)
                     if not part:
                         recipe.pop(section, None)
+        if isinstance(recipe, dict) and version == 0:
+            BaseSDTrainProcess._drop_default_off_sections(recipe)
         return recipe
 
     def _resume_recipe_dict(self, *, version: int = 0):
