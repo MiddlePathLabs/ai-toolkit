@@ -1202,7 +1202,7 @@ def _validate_process(process: Mapping[str, Any], process_index: int, collector:
             )
 
     if (
-        h3 or base.startswith("qwen_image_2") or base == "moss_image"
+        h3 or base.startswith("qwen_image_2") or base == "moss_image" or _is_krea(base)
     ) and _nonempty(model.get("preview_lora_path")):
         collector.defer(
             RULE_PREVIEW_LORA,
@@ -1215,7 +1215,7 @@ def _validate_process(process: Mapping[str, Any], process_index: int, collector:
             RULE_PREVIEW_LORA,
             [f"{p}.model.preview_lora_path", f"{p}.model.inference_lora_path"],
             "preview_lora_path and inference_lora_path are mutually exclusive roles.",
-            "Keep preview_lora_path for turbo previews or inference_lora_path for the Flux assistant role, not both.",
+            "Keep preview_lora_path for turbo previews or inference_lora_path for the Flux/Krea 2 assistant slot, not both.",
         )
     if _nonempty(model.get("inference_lora_path")) and base != "flux" and not _is_krea(base):
         collector.add(
@@ -1224,7 +1224,7 @@ def _validate_process(process: Mapping[str, Any], process_index: int, collector:
             f"inference_lora_path is only supported on flux/krea2; config "
             f"validation rejects arch {base!r} before the model loads.",
             "Remove inference_lora_path, or use preview_lora_path on "
-            "minimax_h3/qwen_image_2/moss_image for turbo previews.",
+            "minimax_h3/qwen_image_2/moss_image/krea2 for turbo previews.",
         )
     # flex1 is renamed to flux before config validation; an empty base is
     # inferred later from name_or_path, so leave that to config validation.

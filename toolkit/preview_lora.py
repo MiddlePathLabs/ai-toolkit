@@ -1,5 +1,5 @@
 """Generic frozen preview-LoRA machinery shared by the sampling-only Turbo
-preview adapters (minimax_h3 / qwen_image_2 / moss_image).
+preview adapters (minimax_h3 / qwen_image_2 / moss_image / krea2).
 
 The adapter file is matched against a loaded transformer's Linear modules by
 shape — so kohya / PEFT / diffusers / ComfyUI key layouts all load — wrapped

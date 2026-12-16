@@ -173,6 +173,10 @@ class Krea2Model(QwenImageVAEHolderMixin, BaseModel):
         # Qwen3-VL AutoProcessor for encoding reference images into the prompt.
         self.vl_processor = None
         self.use_old_lokr_format = False
+        # model.preview_lora_path: frozen sampling-only turbo LoRA in its own
+        # network, so it can run beside an assistant (training) adapter
+        self.preview_turbo = None
+        self._turbo_cfg_notice = False
 
         # Optional reference-image (edit) conditioning, enabled with
         # model_kwargs.edit = true. Control images feed the model in two places:
@@ -447,7 +451,61 @@ class Krea2Model(QwenImageVAEHolderMixin, BaseModel):
         # sampling, not subtracted.
         self.assistant_lora: LoRASpecialNetwork = network
         self.assistant_lora.is_active = False
-    
+
+    def load_preview_turbo(self, transformer: SingleStreamDiT):
+        """``model.preview_lora_path``: frozen sampling-only turbo LoRA, inactive
+        and CPU-parked between sample rounds.
+
+        Unlike ``inference_lora_path`` it does not use the assistant slot, so a
+        training adapter can be loaded too. It also applies the file's bias
+        deltas (``*.diff_b``), which ``load_inference_adapter`` drops.
+        """
+        from toolkit.paths import MODELS_PATH
+        from toolkit.preview_lora import load_frozen_lora, resolve_preview_lora_path
+
+        self.print_and_status_update("Loading preview Turbo LoRA")
+        lora_path = resolve_preview_lora_path(
+            self.model_config.preview_lora_path, MODELS_PATH
+        )
+        self.model_config.preview_lora_path = lora_path
+        self.preview_turbo = load_frozen_lora(
+            transformer,
+            lora_path,
+            self.model_config.preview_lora_strength,
+            target_lin_modules=self.target_lora_modules,
+            label="Krea 2 preview LoRA",
+            tag="krea2-preview-lora",
+        )
+        self.print_and_status_update(self.preview_turbo.report.summary())
+
+    def _enter_generate_adapters(self):
+        super()._enter_generate_adapters()
+        if self.preview_turbo is not None:
+            self.print_and_status_update("Loading preview Turbo LoRA")
+            self.preview_turbo.activate(
+                self.model, self.device_torch, self.torch_dtype
+            )
+
+    def _exit_generate_adapters(self):
+        if self.preview_turbo is not None:
+            self.print_and_status_update("Unloading preview Turbo LoRA")
+            self.preview_turbo.deactivate()
+        super()._exit_generate_adapters()
+
+    def _preview_guidance_scale(self, guidance_scale: float) -> float:
+        """The turbo LoRAs are distilled without CFG, so previews through one
+        run at guidance 1. Steps, sigmas and shift stay as configured: the
+        published files are distilled for different step counts."""
+        if self.preview_turbo is None or guidance_scale <= 1.0:
+            return guidance_scale
+        if not self._turbo_cfg_notice:
+            self.print_and_status_update(
+                "[krea2-preview-lora] turbo previews run without CFG; "
+                "forcing guidance_scale to 1.0"
+            )
+            self._turbo_cfg_notice = True
+        return 1.0
+
     def get_quantization_exclude_modules(self):
         # sensitive modules kept in full precision (fnmatch patterns on module
         # names within SingleStreamDiT):
@@ -476,7 +534,8 @@ class Krea2Model(QwenImageVAEHolderMixin, BaseModel):
         ):
             raise ValueError(
                 "assistant_lora_path and inference_lora_path are mutually exclusive "
-                "(they share a single adapter slot)."
+                "(they share a single adapter slot). Use preview_lora_path for turbo "
+                "previews beside a training adapter."
             )
 
         transformer = self._load_transformer()
@@ -537,6 +596,10 @@ class Krea2Model(QwenImageVAEHolderMixin, BaseModel):
         if self.model_config.inference_lora_path is not None:
             self.load_inference_adapter(transformer)
 
+        # attached after quantization: it must wrap the quantized forward
+        if self.model_config.preview_lora_path is not None:
+            self.load_preview_turbo(transformer)
+
         self.print_and_status_update("Model Loaded")
 
     # ------------------------------------------------------------------
@@ -587,7 +650,9 @@ class Krea2Model(QwenImageVAEHolderMixin, BaseModel):
             ]
         
         # CFG is 0 normalized for this model
-        guidance = max(0.0, gen_config.guidance_scale - 1.0)
+        guidance = max(
+            0.0, self._preview_guidance_scale(gen_config.guidance_scale) - 1.0
+        )
 
         img = pipeline(
             conditional_embeds=conditional_embeds,

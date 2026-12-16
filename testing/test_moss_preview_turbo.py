@@ -182,7 +182,7 @@ def test_model_config_schedule_sets_are_arch_aware():
             preview_lora_path="p.safetensors", preview_lora_schedule="dmd",
         )
     with pytest.raises(ValueError):  # unsupported arch
-        ModelConfig(name_or_path="x", arch="krea2", preview_lora_path="p.safetensors")
+        ModelConfig(name_or_path="x", arch="flux", preview_lora_path="p.safetensors")
 
 
 # ---------------------------------------------------------------- per-DiT turbo

@@ -1110,7 +1110,8 @@ class ModelConfig:
         # a lora that stays inactive except during the unconditional (negative)
         # CFG pass -- used to learn the unconditional branch without a second model
         self.unconditional_lora_path = kwargs.get('unconditional_lora_path', None)
-        # H3 sampling-only Turbo LoRA. Default-off; never trained or saved.
+        # Sampling-only Turbo LoRA (minimax_h3 / qwen_image_2 / moss_image /
+        # krea2). Default-off; never trained or saved.
         self.preview_lora_path = kwargs.get('preview_lora_path', None)
         self.preview_lora_strength = float(kwargs.get('preview_lora_strength', 1.0))
         # which sampling recipe the preview LoRA needs. qwen_image_2: auto =
@@ -1361,10 +1362,10 @@ class ModelConfig:
             else:
                 self.arch = 'sd1'
         if self.preview_lora_path is not None:
-            if self.arch not in ("minimax_h3", "qwen_image_2", "moss_image"):
+            if self.arch not in ("minimax_h3", "qwen_image_2", "moss_image", "krea2"):
                 raise ValueError(
                     "preview_lora_path is only supported for model.arch "
-                    "'minimax_h3', 'qwen_image_2' and 'moss_image' "
+                    "'minimax_h3', 'qwen_image_2', 'moss_image' and 'krea2' "
                     "(turbo preview adapters); "
                     f"got arch={self.arch!r}."
                 )
@@ -1384,6 +1385,9 @@ class ModelConfig:
                 # one preview family (the larryvrh Turbo LoRA): its distilled
                 # 6-step schedule is forced at sample time; no viggle release
                 allowed_schedules = ("auto", "turbo")
+            elif self.arch == "krea2":
+                # CFG 1; steps / sigmas stay as configured (files differ in steps)
+                allowed_schedules = ("auto", "turbo")
             else:  # qwen_image_2
                 allowed_schedules = ("auto", "turbo", "viggle")
             if self.preview_lora_schedule not in allowed_schedules:
@@ -1400,8 +1404,9 @@ class ModelConfig:
             if self.arch not in ("flux", "krea2"):
                 raise ValueError(
                     "inference_lora_path is only supported for Flux and Krea 2 "
-                    f"models (got arch={self.arch!r}). On minimax_h3 and "
-                    "qwen_image_2 use preview_lora_path for turbo previews."
+                    f"models (got arch={self.arch!r}). On minimax_h3, "
+                    "qwen_image_2, moss_image and krea2 use preview_lora_path "
+                    "for turbo previews."
                 )
         if self.preview_checkpoint:
             base_arch = self.arch.partition(':')[0]
