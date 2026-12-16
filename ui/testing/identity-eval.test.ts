@@ -13,6 +13,8 @@ import {
   mergeSelection,
   normalizeRefPath,
   overlayInfo,
+  promptLabel,
+  promptNumber,
   rankDisagreements,
   resolveSamplePicks,
   samplePickFor,
@@ -501,4 +503,19 @@ test('video samples: crops use the still, tooltip explains the median and spread
   assert.match(tip, /A ±0\.120/);
   assert.doesNotMatch(tip, /S ±/); // a model with no spread is omitted, never shown as 0
   assert.doesNotMatch(overlayInfo(image, 'training')!.tooltip, /Video:/);
+});
+
+test('prompt numbers are 1-based for display, raw index stays 0-based', () => {
+  // the sample grid labels columns "Sample 1..N" and the viewer shows
+  // promptIdx + 1, so identity labels must shift the same way
+  assert.equal(promptNumber(0), 1);
+  assert.equal(promptNumber(11), 12);
+  assert.equal(promptNumber(null), null);
+  assert.equal(promptNumber(undefined), null);
+  assert.equal(promptNumber(1.5), null);
+  assert.equal(promptLabel(0), 'prompt 1');
+  assert.equal(promptLabel(9), 'prompt 10');
+  assert.equal(promptLabel(null), 'prompt ?');
+  // parsing a filename keeps the raw index the label came from
+  assert.equal(identityStepPrompt('123__000001000_04_seed-42_steps-20.jpg').promptIdx, 4);
 });

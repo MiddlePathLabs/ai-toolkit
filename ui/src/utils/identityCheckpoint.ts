@@ -192,6 +192,13 @@ export function verdictPhrase(comparison: PairModelComparison, model: string, la
   return `no trustworthy ${name} difference between ${labelA} and ${labelB} on comparable prompts — treat them as tied`;
 }
 
+// Pair ids arrive from the Python report as `step 1000 · prompt 3 · seed 42`,
+// carrying the raw 0-based prompt index. Display them with the same 1-based
+// numbering as the sample grid; promptIndicesInReport keeps reading the raw id.
+export function formatPairId(id: string): string {
+  return id.replace(/(\bprompt )(-?\d+)/, (_match, prefix: string, digits: string) => `${prefix}${Number(digits) + 1}`);
+}
+
 export function excludedReasonLabel(reason: string): string {
   switch (reason) {
     case 'missing_at_a':

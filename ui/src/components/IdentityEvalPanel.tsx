@@ -16,6 +16,7 @@ import {
   classifyFaceLevel,
   groupSummariesByStep,
   normalizeRefPath,
+  promptLabel,
   sampleCropSource,
   samplePickFor,
   selectionForImage,
@@ -127,7 +128,7 @@ function SampleScoreChip({
           : 'border-red-400/50 text-red-600 dark:text-red-400',
       )}
       onClick={() => onOpen(sample.path)}
-      title={`Step ${sample.step?.toLocaleString()} · prompt ${sample.prompt_idx}\n${scoreBits.join(' · ')}\nclick to open`}
+      title={`Step ${sample.step?.toLocaleString()} · ${promptLabel(sample.prompt_idx)}\n${scoreBits.join(' · ')}\nclick to open`}
     >
       {arcface != null ? arcface.toFixed(3) : sface != null ? `S ${sface.toFixed(3)}` : '–'}
     </button>
@@ -370,7 +371,7 @@ function MultiPersonSamples({
               >
                 {sample.faces[0] && <FaceCropThumb src={sampleCropSource(sample)} bbox={sample.faces[0].bbox} size={32} />}
                 <span className="min-w-0 flex-1 truncate text-gray-700 dark:text-gray-200" title={sample.filename}>
-                  step {sample.step?.toLocaleString() ?? '?'} · prompt {sample.prompt_idx ?? '?'}
+                  step {sample.step?.toLocaleString() ?? '?'} · {promptLabel(sample.prompt_idx)}
                   {sample.is_raw ? ' · raw' : ''}
                 </span>
                 {absent ? (
@@ -554,14 +555,20 @@ function TriggerAdherence({
     [samples],
   );
   const marked = useMemo(() => eligible.filter(s => absentPickFor(s, picks)), [eligible, picks]);
+  // typed in the 1-based numbering the samples show (Sample 1..N); the set
+  // holds raw 0-based prompt_idx values, which is what samples compare against
   const promptFilter = useMemo(() => {
     const ids = new Set<number>();
     for (const match of filter.matchAll(/\d+/g)) {
-      const value = Number(match[0]);
-      if (Number.isInteger(value)) ids.add(value);
+      const shown = Number(match[0]);
+      if (Number.isInteger(shown) && shown >= 1) ids.add(shown - 1);
     }
     return ids;
   }, [filter]);
+  const promptFilterLabel = useMemo(
+    () => [...promptFilter].sort((a, b) => a - b).map(idx => idx + 1).join(', '),
+    [promptFilter],
+  );
   const candidates = useMemo(() => {
     if (promptFilter.size === 0) return [];
     return eligible
@@ -602,10 +609,10 @@ function TriggerAdherence({
       <button
         type="button"
         className="min-w-0 flex-1 truncate text-left text-xs text-gray-700 hover:underline dark:text-gray-200"
-        title={`${sample.filename}\nstep ${sample.step?.toLocaleString() ?? '?'} · prompt ${sample.prompt_idx ?? '?'} · ${sample.faces.length} face(s) — click to open`}
+        title={`${sample.filename}\nstep ${sample.step?.toLocaleString() ?? '?'} · ${promptLabel(sample.prompt_idx)} · ${sample.faces.length} face(s) — click to open`}
         onClick={() => onOpenSample(sample.path)}
       >
-        step {sample.step?.toLocaleString() ?? '?'} · prompt {sample.prompt_idx ?? '?'} · {sample.faces.length} face{sample.faces.length > 1 ? 's' : ''}
+        step {sample.step?.toLocaleString() ?? '?'} · {promptLabel(sample.prompt_idx)} · {sample.faces.length} face{sample.faces.length > 1 ? 's' : ''}
       </button>
       {isMarked && (
         <span className="flex shrink-0 items-center gap-2 text-[10px]">
@@ -671,15 +678,15 @@ function TriggerAdherence({
             onChange={e => setFilter(e.target.value)}
             placeholder="prompt #s to mark, e.g. 9 10 11"
             className={classNames(controlClass, 'min-w-0 flex-1 text-xs')}
-            title="List the prompt indices whose samples are no-trigger controls; every face-bearing sample of those prompts is listed for marking"
+            title="List the prompt numbers (1 = the first prompt, as in the sample grid) whose samples are no-trigger controls; every face-bearing sample of those prompts is listed for marking"
           />
         </div>
         {promptFilter.size > 0 && (
           <div className="space-y-1">
             <p className="text-[10px] text-gray-400 dark:text-gray-500">
               {candidates.length > 0
-                ? `unmarked samples of prompt ${[...promptFilter].sort((a, b) => a - b).join(', ')} (latest first, up to 40)`
-                : `no unmarked face-bearing samples for prompt ${[...promptFilter].sort((a, b) => a - b).join(', ')}`}
+                ? `unmarked samples of prompt ${promptFilterLabel} (latest first, up to 40)`
+                : `no unmarked face-bearing samples for prompt ${promptFilterLabel}`}
             </p>
             {candidates.map(sample => row(sample, false))}
           </div>

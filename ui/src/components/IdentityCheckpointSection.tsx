@@ -19,6 +19,7 @@ import {
   driftSignals,
   fmtScore,
   fmtSigned,
+  formatPairId,
   highestMedianSteps,
   leakageRateLabel,
   pairInOrientation,
@@ -36,6 +37,7 @@ import {
   type ScoreModel,
   type ScoreSource,
 } from '@/utils/identityCheckpoint';
+import { promptLabel } from '@/utils/identityEval';
 
 const controlClass =
   'rounded border border-gray-300 bg-white px-2 py-1 text-sm text-gray-900 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500';
@@ -109,14 +111,14 @@ function CategorySelect({
   const isPreset = value === '' || (CATEGORY_PRESETS as readonly string[]).includes(value);
   return (
     <div className="flex items-center gap-1">
-      <span className="w-6 shrink-0 text-right text-[10px] tabular-nums text-gray-500 dark:text-gray-400">#{promptIdx}</span>
-      <span className="min-w-0 flex-1 truncate text-[10px] text-gray-600 dark:text-gray-300" title={text ?? `prompt ${promptIdx}`}>
+      <span className="w-6 shrink-0 text-right text-[10px] tabular-nums text-gray-500 dark:text-gray-400">#{promptIdx + 1}</span>
+      <span className="min-w-0 flex-1 truncate text-[10px] text-gray-600 dark:text-gray-300" title={text ?? promptLabel(promptIdx)}>
         {text ?? '(prompt text not in job config)'}
       </span>
       <select
         className={classNames(controlClass, 'w-28 px-1 py-0.5 text-[10px]')}
         value={isPreset ? value : '__custom'}
-        onChange={e => onChange(e.target.value === '__custom' ? `cat-${promptIdx}` : e.target.value)}
+        onChange={e => onChange(e.target.value === '__custom' ? `cat-${promptIdx + 1}` : e.target.value)}
       >
         <option value="">untagged</option>
         {CATEGORY_PRESETS.map(preset => (
@@ -663,7 +665,7 @@ export default function IdentityCheckpointSection({
                     <ul className="ml-3 list-disc">
                       {comparison.excluded.map(ex => (
                         <li key={ex.id}>
-                          {ex.id} — {excludedReasonLabel(ex.reason)}
+                          {formatPairId(ex.id)} — {excludedReasonLabel(ex.reason)}
                         </li>
                       ))}
                     </ul>

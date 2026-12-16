@@ -418,6 +418,20 @@ export function identityStepPrompt(path: string): { step: number | null; promptI
   return { step: parsed?.trainingStep ?? null, promptIdx: parsed?.sampleIndex ?? null };
 }
 
+// Prompt numbers are 0-based everywhere in the data (the filename's `_NN`
+// field, `prompt_idx`, the keys of prompt_texts / categories) but user-facing
+// numbering is 1-based, matching the preview grid's "Sample 1..N" headers and
+// the sample viewer's "Sample #". Display goes through here; comparisons and
+// lookups keep using the raw index.
+export function promptNumber(promptIdx: number | null | undefined): number | null {
+  return promptIdx == null || !Number.isInteger(promptIdx) ? null : promptIdx + 1;
+}
+
+// `prompt 4` / `prompt ?` for tooltips and row labels.
+export function promptLabel(promptIdx: number | null | undefined): string {
+  return `prompt ${promptNumber(promptIdx) ?? '?'}`;
+}
+
 // ------------------------------------------------- multi-person leakage (2e)
 
 export type FaceLeakLevel = 'resembles' | 'likely_duplicate';

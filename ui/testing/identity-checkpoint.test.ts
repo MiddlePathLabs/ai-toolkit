@@ -14,6 +14,7 @@ import {
   buildRetentionSeries,
   fmtScore,
   fmtSigned,
+  formatPairId,
   highestMedianSteps,
   invertPairComparison,
   pairInOrientation,
@@ -552,4 +553,27 @@ test('driftKindLabel maps every shipped kind, never invents verdicts', () => {
     assert.ok(!label.toLowerCase().includes('confirmed'));
   }
   assert.equal(driftKindLabel('future_kind'), 'future_kind');
+});
+
+test('formatPairId shows the 1-based prompt number without touching the raw id', () => {
+  assert.equal(formatPairId('step 1000 · prompt 3 · seed 42'), 'step 1000 · prompt 4 · seed 42');
+  assert.equal(formatPairId('step 1000 · prompt 0 · seed 42 · raw'), 'step 1000 · prompt 1 · seed 42 · raw');
+  assert.equal(formatPairId('step 2000 · seed 9'), 'step 2000 · seed 9');
+  // promptIndicesInReport keeps reading the stored 0-based id
+  const doc = report({
+    prompt_texts: {},
+    pairs: [
+      {
+        a: { step: 1000, is_raw: false, label: '1000' },
+        b: { step: 2000, is_raw: false, label: '2000' },
+        models: {
+          'arcface:training': comparison({
+            excluded: [{ id: 'step 1000 · prompt 7 · seed 42', reason: 'missing_at_b' }],
+          }),
+        },
+      },
+    ],
+    steps: [],
+  });
+  assert.deepEqual(promptIndicesInReport(doc), [7]);
 });

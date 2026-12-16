@@ -421,6 +421,13 @@ block) are test-pinned to stay in lockstep.
   (state/actions), pure logic in `ui/src/utils/identityEval.ts` and
   `ui/src/utils/identityCheckpoint.ts` (retention-series builder included);
   sorting + overlays integrated in `SampleImages.tsx` / `SampleImageCard.tsx`.
+- Numbering: prompt numbers are shown 1-based, matching the sample grid's
+  "Sample 1..N" column headers and the viewer's "Sample #" (`promptIdx + 1`).
+  The stored `prompt_idx`, the `prompt_texts` / category keys and every
+  comparison stay 0-based; identity labels go through `promptNumber` /
+  `promptLabel` (`utils/identityEval.ts`), report pair ids through
+  `formatPairId` (`utils/identityCheckpoint.ts`), and the trigger-adherence
+  prompt box reads 1-based numbers and subtracts 1.
 
 ## Tests
 
