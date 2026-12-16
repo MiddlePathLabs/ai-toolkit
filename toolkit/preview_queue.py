@@ -5,16 +5,20 @@ The LEAD (the training process) never renders. At a sample step it:
   1. writes the round's sample plan (``samples/.sample-plans/<ts>_<step>.json``),
      so the UI shows placeholders for the images immediately;
   2. snapshots the weights the previews must see (the LoRA/LoKr state dict,
-     under EMA eval when EMA is on) to CPU;
-  3. posts a job: ``job_%06d/weights.safetensors`` then ``job_%06d/job.json``
-     (job.json last -- its presence means the job is complete). The weights
-     file is written by a background thread so the training step does not wait
-     on disk.
+     under EMA eval when EMA is on) to CPU. When EMA is on and the round has
+     raw_weights sample items, the raw training weights are snapshotted too;
+  3. posts a job: ``job_%06d/weights.safetensors`` (plus
+     ``weights_raw.safetensors`` when there is a raw snapshot) then
+     ``job_%06d/job.json`` (job.json last -- its presence means the job is
+     complete). The weights files are written by a background thread so the
+     training step does not wait on disk.
 
 A RENDERER (the preview-only companion, or the training-share helper in
 combined mode) picks jobs oldest-first, loads the weights into its own copy of
 the network, renders the round with the plan's exact timestamp (so the files
-land on the planned names), and deletes the job dir.
+land on the planned names), and deletes the job dir. It never renders from an
+EMA of its own: ``ShippedWeights`` stands in for it, so the round's EMA and raw
+passes both use what the lead shipped.
 
 Back-pressure: when more than ``MAX_BACKLOG`` jobs are pending the renderer
 drops the oldest (and their plan files, so no placeholder is left hanging) --
@@ -36,6 +40,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 JOB_PREFIX = "job_"
 JOB_FILE = "job.json"
 WEIGHTS_FILE = "weights.safetensors"
+RAW_WEIGHTS_FILE = "weights_raw.safetensors"
 STATUS_FILE = "status.json"
 STOP_FILE = "stop.json"
 
@@ -75,6 +80,39 @@ def snapshot_state_dict(network) -> Dict:
     return {k: v.detach().to("cpu", copy=True) for k, v in network.state_dict().items()}
 
 
+class ShippedWeights:
+    """Renderer-side stand-in for the trainer's EMA during one queued round.
+
+    Sampling switches weights through ``ema.eval()`` (EMA items) and
+    ``ema.train()`` (raw_weights items). The renderer does not train, so an EMA
+    it built itself would hold its untrained startup weights; here the switches
+    load the lead's shipped EMA and raw states instead. Without a raw state
+    (the round has no raw items) ``train()`` leaves the EMA weights in place.
+
+    Implements only the two calls ``BaseSDTrainProcess._sample`` makes on
+    ``self.ema``; anything more it uses there must be added here. The caller
+    has already loaded ``ema_state`` into ``network``.
+    """
+
+    def __init__(self, network, ema_state: Dict, raw_state: Optional[Dict] = None):
+        self._network = network
+        self._states = {"ema": ema_state, "raw": raw_state}
+        self._loaded = "ema"
+
+    def _load(self, which: str) -> None:
+        state = self._states[which]
+        if state is None or self._loaded == which:
+            return
+        self._network.load_state_dict(state, strict=False)
+        self._loaded = which
+
+    def eval(self) -> None:
+        self._load("ema")
+
+    def train(self) -> None:
+        self._load("raw")
+
+
 def plan_path(samples_dir: str, timestamp, step) -> str:
     return os.path.join(samples_dir, ".sample-plans", f"{timestamp}_{step}.json")
 
@@ -104,23 +142,32 @@ class PreviewQueue:
             shutil.rmtree(self.dir, ignore_errors=True)
         os.makedirs(self.dir, exist_ok=True)
 
-    def enqueue(self, step, is_first: bool, timestamp, state_dict: Dict, final: bool = False) -> str:
-        """Post one sample round. Returns the job dir. Non-blocking on disk."""
+    def enqueue(self, step, is_first: bool, timestamp, state_dict: Dict, final: bool = False,
+                ema: bool = False, raw_state_dict: Optional[Dict] = None) -> str:
+        """Post one sample round. Returns the job dir. Non-blocking on disk.
+
+        ``ema``: ``state_dict`` holds EMA weights. ``raw_state_dict``: the raw
+        training weights, for a round with raw_weights items."""
         self._seq += 1
         job_dir = os.path.join(self.dir, f"{JOB_PREFIX}{self._seq:06d}")
         os.makedirs(job_dir, exist_ok=True)
         job = {
             "seq": self._seq, "step": step, "is_first": bool(is_first),
             "timestamp": timestamp, "final": bool(final), "posted": time.time(),
+            "ema": bool(ema), "raw": raw_state_dict is not None,
         }
+        files = {WEIGHTS_FILE: state_dict}
+        if raw_state_dict is not None:
+            files[RAW_WEIGHTS_FILE] = raw_state_dict
 
         def _write():
             try:
                 from safetensors.torch import save_file
 
-                save_file({k: v.contiguous() for k, v in state_dict.items()},
-                          os.path.join(job_dir, WEIGHTS_FILE) + ".tmp")
-                _replace(os.path.join(job_dir, WEIGHTS_FILE))
+                for filename, state in files.items():
+                    path = os.path.join(job_dir, filename)
+                    save_file({k: v.contiguous() for k, v in state.items()}, path + ".tmp")
+                    _replace(path)
                 _write_json(os.path.join(job_dir, JOB_FILE), job)
             except Exception as e:  # surfaced by flush_writes / the next enqueue
                 self._write_errors.append(f"{job_dir}: {e}")
@@ -205,6 +252,7 @@ class PreviewQueue:
 
     def take_next(self, samples_dir: Optional[str] = None) -> Optional[Tuple[dict, Dict]]:
         """Renderer: the next job to render as (job, state_dict), or None.
+        A shipped raw state is on the job as ``job["_raw_state"]`` (else None).
 
         Applies back-pressure first: beyond MAX_BACKLOG pending jobs the oldest
         non-final ones are dropped along with their plan files.
@@ -229,6 +277,9 @@ class PreviewQueue:
         name, job = jobs[0]
         try:
             sd = load_file(os.path.join(self.dir, name, WEIGHTS_FILE))
+            raw_sd = None
+            if job.get("raw"):
+                raw_sd = load_file(os.path.join(self.dir, name, RAW_WEIGHTS_FILE))
         except Exception as e:
             self._log(f"[previews] could not read {name}: {e}; skipping it")
             if samples_dir is not None:
@@ -236,6 +287,7 @@ class PreviewQueue:
             shutil.rmtree(os.path.join(self.dir, name), ignore_errors=True)
             return None
         job["_name"] = name
+        job["_raw_state"] = raw_sd
         return job, sd
 
     def finish(self, job: dict) -> None:

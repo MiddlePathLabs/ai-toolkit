@@ -214,6 +214,109 @@ def test_stop_request(tmp_path):
     assert q.stop_requested()
 
 
+# ----------------------------------------- offloaded render vs local render
+
+
+class _Net(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.lora_up = torch.nn.Parameter(torch.zeros(2))  # zero-init, like a fresh LoRA
+
+
+def _render_host(root, raw_flags, ema):
+    from types import SimpleNamespace
+
+    from jobs.process.BaseSDTrainProcess import BaseSDTrainProcess
+    from toolkit.config_modules import SampleConfig
+    from toolkit.ema import ExponentialMovingAverage
+
+    host = object.__new__(BaseSDTrainProcess)
+    host.accelerator = SimpleNamespace(is_main_process=True)
+    host.save_root, host.device_torch = str(root), torch.device("cpu")
+    host.sample_config = SampleConfig(
+        samples=[{"prompt": f"p{i}", "raw_weights": raw} for i, raw in enumerate(raw_flags)],
+        seed=7, sample_steps=8,
+    )
+    host.first_sample_config = host.sample_config
+    host.adapter_config = host.adapter = host.embedding = host.trigger_word = None
+    host.isolation_config = host.training_maps = host.logger = None
+    host._sample_folder_override = host._sample_timestamp_override = None
+    host._preview_queue, host._preview_offload_failed, host._sampling_final = None, False, False
+    host._companion_worker = SimpleNamespace(samples_dir=os.path.join(str(root), "samples"))
+    host.network = _Net()
+    host.ema = ExponentialMovingAverage([host.network.lora_up], decay=0.99) if ema else None
+    host.rendered = {}
+
+    def generate_images(configs, sampler=None):
+        for config in configs:
+            host.rendered[os.path.basename(config.output_path)] = host.network.lora_up[0].item()
+
+    host.sd = SimpleNamespace(generate_images=generate_images)
+    return host
+
+
+def _train_to(host, raw, shadow):
+    with torch.no_grad():
+        host.network.lora_up.fill_(raw)
+        if host.ema is not None:
+            host.ema.shadow_params[0].fill_(shadow)
+
+
+@pytest.mark.parametrize("ema", [True, False])
+@pytest.mark.parametrize("is_first", [False, True])
+@pytest.mark.parametrize("raw_flags", [[False, False], [True, True], [False, True, False]])
+def test_offloaded_round_renders_the_weights_a_local_round_would(tmp_path, raw_flags, is_first, ema):
+    lead = _render_host(tmp_path, raw_flags, ema)
+    renderer = _render_host(tmp_path, raw_flags, ema)
+    assert lead._preview_offload_supported() == (True, "")
+    lead._preview_queue = PreviewQueue(str(tmp_path / "q"), log=lambda m: None)
+    lead._preview_queue.reset()
+    own_ema = renderer.ema
+
+    # two rounds: the second must not see anything left over from the first
+    for step, raw, shadow in ((100, 5.0, 3.0), (200, 9.0, 7.0)):
+        _train_to(lead, raw, shadow)
+        assert lead._enqueue_preview(step, is_first)
+        assert lead._preview_queue.flush_writes() == []
+        assert lead.network.lora_up[0].item() == raw  # training weights are back
+
+        queue = PreviewQueue(str(tmp_path / "q"), log=lambda m: None)
+        job, state = queue.take_next()
+        assert (job["_raw_state"] is not None) == (ema and any(raw_flags))
+        renderer.rendered = {}
+        assert renderer._render_preview_job(queue, job, state)
+        assert renderer.ema is own_ema
+        assert queue.pending_count() == 0
+
+        lead._sample_timestamp_override = job["timestamp"]
+        lead.rendered = {}
+        lead._sample_with_state(step=step, is_first=is_first)
+        lead._sample_timestamp_override = None
+        # same filenames (the lead's plan) and the same weights behind each
+        assert renderer.rendered == lead.rendered
+        by_prefix = {name.startswith("RAW_"): value for name, value in renderer.rendered.items()}
+        expected = {f: (raw if f else shadow) for f in set(raw_flags)} if ema else {False: raw}
+        assert by_prefix == expected
+        with open(plan_path(str(tmp_path / "samples"), job["timestamp"], step)) as f:
+            assert {s["filename"] for s in json.load(f)["samples"]} == set(renderer.rendered)
+
+
+def test_renderer_keeps_its_ema_when_a_render_fails(tmp_path):
+    lead, renderer = (_render_host(tmp_path, [False, True], True) for _ in range(2))
+    queue = lead._preview_queue = PreviewQueue(str(tmp_path / "q"), log=lambda m: None)
+    queue.reset()
+    lead._enqueue_preview(1, False)
+    queue.flush_writes()
+
+    def fail(configs, sampler=None):
+        raise ValueError("bad prompt")
+
+    renderer.sd.generate_images = fail
+    own_ema = renderer.ema
+    assert renderer._render_preview_job(queue, *queue.take_next())
+    assert renderer.ema is own_ema
+
+
 # --------------------------------------------------------------- share bits
 
 

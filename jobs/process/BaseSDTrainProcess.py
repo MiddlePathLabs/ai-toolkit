@@ -517,10 +517,6 @@ class BaseSDTrainProcess(BaseTrainProcess):
             return False, "previews offload needs a LoRA/LoKr network (full fine-tunes render locally)"
         if self.embedding is not None or self.adapter is not None:
             return False, "previews offload does not ship trained embeddings/adapters yet"
-        if self.ema is not None:
-            for cfg in (self.sample_config, getattr(self, 'first_sample_config', None)):
-                if cfg is not None and any(getattr(s, 'raw_weights', False) for s in (cfg.samples or [])):
-                    return False, "previews offload with EMA cannot render raw_weights sample items"
         return True, ""
 
     def _previews_offloaded(self) -> bool:
@@ -557,15 +553,24 @@ class BaseSDTrainProcess(BaseTrainProcess):
         finally:
             self._sample_timestamp_override = None
         from toolkit.preview_queue import snapshot_state_dict
+        sample_config = self.first_sample_config if is_first else self.sample_config
+        raw_state = None
         with torch.no_grad():
             if self.ema is not None:
+                # raw_weights items render from the training weights, the rest
+                # from the EMA: ship both when the round has raw items
+                if any(getattr(s, 'raw_weights', False) for s in sample_config.samples):
+                    raw_state = snapshot_state_dict(self.network)
                 self.ema.eval()
             try:
                 state = snapshot_state_dict(self.network)
             finally:
                 if self.ema is not None:
                     self.ema.train()
-        self._preview_queue.enqueue(step, is_first, timestamp, state, final=self._sampling_final)
+        self._preview_queue.enqueue(
+            step, is_first, timestamp, state, final=self._sampling_final,
+            ema=self.ema is not None, raw_state_dict=raw_state,
+        )
         print_event(f"[previews] step {step}: sample round sent to the companion GPU")
         return True
 
@@ -656,6 +661,15 @@ class BaseSDTrainProcess(BaseTrainProcess):
             print_event(f"[previews] weights do not match this network ({list(unexpected)[:3]}); skipping")
             queue.drop(job, self._companion_worker.samples_dir)
             return True
+        from toolkit.preview_queue import ShippedWeights
+
+        # this process's own EMA (the config is a copy of the lead's) averages
+        # weights that never train here; _sample must switch between the
+        # lead's shipped states instead
+        own_ema = self.ema
+        self.ema = (
+            ShippedWeights(self.network, state, job.get('_raw_state')) if job.get('ema') else None
+        )
         t0 = time.time()
         queue.set_status('rendering', step=job.get('step'), started=t0)
         self._sample_timestamp_override = job.get('timestamp')
@@ -669,6 +683,7 @@ class BaseSDTrainProcess(BaseTrainProcess):
                 self._previews_disabled_by_oom = True
         finally:
             self._sample_timestamp_override = None
+            self.ema = own_ema
         if getattr(self, '_previews_disabled_by_oom', False):
             queue.drop(job, self._companion_worker.samples_dir)
             queue.set_status('failed', reason='ran out of GPU memory while rendering previews')

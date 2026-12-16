@@ -41,11 +41,13 @@ process-level `companion` block:
 
 At a sample step the lead:
 1. writes the round's sample plan, so the UI shows placeholders right away;
-2. copies the LoRA weights to CPU (under EMA eval when EMA is on);
-3. posts a job to `.companion/previews/` and keeps training. The weights file is written by a
-   background thread.
+2. copies the LoRA weights to CPU (under EMA eval when EMA is on). If EMA is on and the round
+   has `raw_weights` items, it copies the raw training weights too;
+3. posts a job to `.companion/previews/` and keeps training. A background thread writes the
+   weights files.
 
-The companion loads those weights into its copy of the network and renders the round. It
+The companion loads those weights into its copy of the network and renders the round: the EMA
+items from the EMA weights, then the `raw_weights` items (`RAW_` files) from the raw weights. It
 uses the plan's timestamp, so the images land on the planned filenames. It then deletes the
 job. If it falls behind by more than two rounds it drops the oldest ones (the final round is
 never dropped) and removes their placeholders.
@@ -57,10 +59,10 @@ It then stops the companion.
 **Fallback:** if the companion dies or reports it cannot render (for example out of GPU
 memory), the lead logs it and renders the remaining previews itself.
 
-**Supported:** LoRA/LoKr networks, with or without EMA, and `preview_checkpoint`. The
-companion loads its own preview DiT.
-**Not supported yet** (rejected by admission, or the job renders locally): full fine-tunes,
-trained embeddings or adapters, and `raw_weights` sample items when EMA is on.
+**Supported:** LoRA/LoKr networks, with or without EMA (including `raw_weights` sample items),
+and `preview_checkpoint` (the companion loads its own preview DiT).
+**Not supported yet** (rejected by admission, or the job renders locally): full fine-tunes
+and trained embeddings or adapters.
 
 Memory: the companion holds the full model for inference on its GPU, so the model and
 quantization settings must fit that card.
