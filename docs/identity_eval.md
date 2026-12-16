@@ -455,7 +455,7 @@ leads with the subject and the primary action instead of the method.
   "(raw)" on dual-save runs). ▲ marks the highest median in each column.
 - **One count vocabulary** — `sampleCountsLabel()` prints `16 ok · 6 amb · 2
   abs` in both the live per-step table and the checkpoint table; zeros are
-  hidden and `countsLabel()` stays for the slash form in reports.
+  hidden.
 - **Colour means direction, never "statistically real"**: emerald = the later
   checkpoint is ahead, amber = the earlier one, gray = tied/insufficient. Red
   is reserved for errors and leakage; a low score is neutral, and an

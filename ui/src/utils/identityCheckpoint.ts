@@ -212,10 +212,6 @@ export function excludedReasonLabel(reason: string): string {
   }
 }
 
-export function countsLabel(counts: CheckpointCounts): string {
-  return `${counts.evaluated}/${counts.ambiguous}/${counts.no_face}/${counts.failed}`;
-}
-
 // The one sample-count vocabulary every table uses. Zeros are dropped, so a
 // clean step reads "22 ok" rather than "22/0/0/0/0", and the same words mean
 // the same thing in the live summary and the checkpoint table.

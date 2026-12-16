@@ -5,7 +5,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  countsLabel,
   convergencePhrase,
   driftHiddenCount,
   driftKindLabel,
@@ -88,10 +87,6 @@ test('excludedReasonLabel maps machine reasons to readable text', () => {
   assert.ok(excludedReasonLabel('missing_at_b').includes('later'));
   assert.ok(excludedReasonLabel('not_evaluated').includes('evaluable'));
   assert.equal(excludedReasonLabel('weird'), 'weird');
-});
-
-test('countsLabel joins evaluated/ambiguous/no-face/failed', () => {
-  assert.equal(countsLabel({ evaluated: 12, ambiguous: 1, no_face: 2, failed: 0 }), '12/1/2/0');
 });
 
 test('fmtScore / fmtSigned format three decimals and signs', () => {

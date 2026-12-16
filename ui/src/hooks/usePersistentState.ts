@@ -18,17 +18,19 @@ function read<T>(key: string): T | null {
 
 export default function usePersistentState<T>(key: string, initial: T): [T, (next: T) => void] {
   const [value, setValue] = useState<T>(initial);
-  const hydrated = useRef(false);
+  // set() before hydration means the caller already chose a value — the stored
+  // one must not overwrite it when the mount effect reads localStorage
+  const dirty = useRef(false);
 
   // read after mount so server and first client render agree
   useEffect(() => {
     const stored = read<T>(key);
-    if (stored !== null) setValue(stored);
-    hydrated.current = true;
+    if (stored !== null && !dirty.current) setValue(stored);
   }, [key]);
 
   const set = useCallback(
     (next: T) => {
+      dirty.current = true;
       setValue(next);
       if (typeof window === 'undefined') return;
       try {
