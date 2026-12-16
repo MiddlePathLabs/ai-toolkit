@@ -432,6 +432,42 @@ export function promptLabel(promptIdx: number | null | undefined): string {
   return `prompt ${promptNumber(promptIdx) ?? '?'}`;
 }
 
+// What the panel should tell you to do next. A first run asks for references,
+// then a run, then the two decisions only you can make (subject picks and
+// no-trigger marks), and finally points at the numbers. Pure so the panel
+// stays declarative and the order is test-pinned.
+export type IdentityNextAction = 'refs' | 'run' | 'picks' | 'absent' | 'report' | null;
+
+export interface IdentityNextStep {
+  text: string;
+  action: IdentityNextAction;
+}
+
+export function nextStepHint(state: {
+  running: boolean;
+  refsLoading: boolean;
+  hasRefs: boolean;
+  trainingRefs: number;
+  scoredSamples: number;
+  unpickedMulti: number;
+  absentMarks: number;
+  hasReport: boolean;
+}): IdentityNextStep {
+  if (state.running) return { text: 'Scoring samples — you can keep working.', action: null };
+  if (state.refsLoading && !state.hasRefs) return { text: 'Discovering reference photos…', action: null };
+  if (state.trainingRefs === 0) return { text: 'Add reference photos of your subject to start.', action: 'refs' };
+  if (state.scoredSamples === 0) return { text: 'Run the evaluation to score the samples.', action: 'run' };
+  if (state.unpickedMulti > 0) {
+    return {
+      text: `${state.unpickedMulti} multi-person sample${state.unpickedMulti === 1 ? '' : 's'} still need${state.unpickedMulti === 1 ? 's' : ''} a subject pick.`,
+      action: 'picks',
+    };
+  }
+  if (state.absentMarks === 0) return { text: 'Mark the prompts that should render a stranger as “no one is the subject”.', action: 'absent' };
+  if (!state.hasReport) return { text: 'Recompute the checkpoint report to compare steps.', action: 'report' };
+  return { text: 'Read the retention graph, then check the warnings.', action: null };
+}
+
 // ------------------------------------------------- multi-person leakage (2e)
 
 export type FaceLeakLevel = 'resembles' | 'likely_duplicate';

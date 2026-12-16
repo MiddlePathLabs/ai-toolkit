@@ -627,6 +627,9 @@ export default function SampleImages({ job }: SampleImagesProps) {
         refreshSampleImages={refreshSampleImages}
         matrixRows={visibleRows}
         showMetadata={showMetadata}
+        identity={identity}
+        identitySample={selectedSamplePath ? (identity.index.get(identityFilenameKey(selectedSamplePath)) ?? null) : null}
+        identitySource={identity.scoreSource}
       />
       <SampleComparisonViewer
         open={comparisonOpen}

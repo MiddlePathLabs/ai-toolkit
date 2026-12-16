@@ -17,6 +17,15 @@ import { buildSampleMatrix, getAdjacentSamplePath, getSampleItems, getSampleMeta
 import SampleMetadataOverlay from './SampleMetadataOverlay';
 import type { SampleRow } from '@/utils/sampleImages';
 import { groundedEditableBoxes, parseGroundedCaption } from '@/helpers/groundedCaption';
+import type { IdentityEvalApi } from '@/hooks/useIdentityEval';
+import {
+  absentPickFor,
+  classifyFaceLevel,
+  samplePickFor,
+  type IdentityFace,
+  type IdentitySampleResult,
+  type IdentitySource,
+} from '@/utils/identityEval';
 
 interface Props {
   imgPath: string | null; // current image path
@@ -27,6 +36,116 @@ interface Props {
   refreshSampleImages?: () => void;
   matrixRows?: SampleRow[];
   showMetadata?: boolean;
+  // identity evaluation (fork-only): the score/verdict for this sample, so the
+  // full-resolution view is not the one place the numbers disappear
+  identity?: IdentityEvalApi | null;
+  identitySample?: IdentitySampleResult | null;
+  identitySource?: IdentitySource | 'combined';
+}
+
+// Identity evaluation (fork-only) for the full-resolution view: the scores and
+// the two decisions that used to exist only in the side panel. The panel tells
+// you to judge duplicates here, so the numbers have to come along.
+function IdentityStrip({
+  sample,
+  identity,
+  source,
+}: {
+  sample: IdentitySampleResult;
+  identity: IdentityEvalApi;
+  source: IdentitySource | 'combined';
+}) {
+  const picks = identity.selection?.sample_picks;
+  const pick = samplePickFor(sample, picks);
+  const absent = absentPickFor(sample, picks) !== null;
+  const twins = new Set(pick?.twin_confirmed ?? []);
+  const loo = (model: 'arcface' | 'sface') => identity.results?.refsets?.[source]?.loo?.[model] ?? null;
+  const subject = absent ? null : (pick?.face_index ?? null);
+  const markSubject = (faceIndex: number) =>
+    void identity.saveSelection({ samplePicks: { [sample.filename]: { face_index: faceIndex } } });
+  const markAbsent = (next: boolean) =>
+    void identity.saveSelection({
+      samplePicks: { [sample.filename]: next ? { subject_absent: true } : { face_index: null } },
+    });
+  const toggleTwin = (faceIndex: number) => {
+    if (subject == null) return;
+    const marks = new Set(twins);
+    if (marks.has(faceIndex)) marks.delete(faceIndex);
+    else marks.add(faceIndex);
+    const sorted = [...marks].sort((a, b) => a - b);
+    void identity.saveSelection({
+      samplePicks: { [sample.filename]: { face_index: subject, ...(sorted.length > 0 ? { twin_confirmed: sorted } : {}) } },
+    });
+  };
+  const faceBits = (face: IdentityFace) =>
+    (['arcface', 'sface'] as const)
+      .map(model => {
+        const mean = face.scores?.[model]?.[source]?.mean ?? null;
+        if (mean == null) return null;
+        const level = classifyFaceLevel(mean, loo(model));
+        const word = level === 'likely_duplicate' ? 'possible duplicate' : level === 'resembles' ? 'resembles' : '';
+        return `${model === 'arcface' ? 'A' : 'S'} ${mean.toFixed(3)}${word ? ` ${word}` : ''}`;
+      })
+      .filter(Boolean)
+      .join(' · ');
+
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 bg-gray-950 px-4 py-1.5 text-[11px] text-gray-300">
+      <span className="rounded border border-gray-600 px-1.5 py-0.5 text-gray-200">
+        identity: {absent ? 'no subject (you marked it)' : sample.status}
+      </span>
+      {sample.faces.length === 0 && <span className="text-gray-500">no face detected</span>}
+      {sample.faces.map(face => {
+        const isSubject = subject === face.index;
+        return (
+          <span key={face.index} className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => markSubject(face.index)}
+              aria-pressed={isSubject}
+              aria-label={isSubject ? `Face ${face.index + 1} is the subject — click to un-pick` : `Make face ${face.index + 1} the subject`}
+              className={classNames(
+                'rounded border px-1.5 py-0.5',
+                isSubject ? 'border-blue-400 bg-blue-500/20 text-blue-200' : 'border-gray-600 hover:bg-gray-800',
+              )}
+            >
+              Face {face.index + 1}
+            </button>
+            <span className="tabular-nums">{faceBits(face)}</span>
+            {isSubject && <span className="text-blue-300">subject</span>}
+            {!isSubject && subject != null && (
+              <button
+                type="button"
+                onClick={() => toggleTwin(face.index)}
+                aria-pressed={twins.has(face.index)}
+                title="your own mark — the tool never asserts a twin"
+                className={classNames(
+                  'rounded border px-1.5 py-0.5',
+                  twins.has(face.index)
+                    ? 'border-purple-400/70 bg-purple-500/10 text-purple-200'
+                    : 'border-gray-600 text-gray-300 hover:bg-gray-800',
+                )}
+              >
+                {twins.has(face.index) ? 'your twin mark' : 'mark twin'}
+              </button>
+            )}
+          </span>
+        );
+      })}
+      <button
+        type="button"
+        onClick={() => markAbsent(!absent)}
+        aria-pressed={absent}
+        className={classNames(
+          'rounded border px-1.5 py-0.5',
+          absent ? 'border-sky-400/70 bg-sky-500/10 text-sky-200' : 'border-gray-600 text-gray-300 hover:bg-gray-800',
+        )}
+      >
+        {absent ? 'marked: no one is the subject' : 'No one is the subject'}
+      </button>
+      <span className="text-gray-500">judge duplicates here, at full resolution — the panel crops are for orientation</span>
+    </div>
+  );
 }
 
 export default function SampleImageViewer({
@@ -38,6 +157,9 @@ export default function SampleImageViewer({
   refreshSampleImages,
   matrixRows,
   showMetadata = true,
+  identity = null,
+  identitySample = null,
+  identitySource = 'training',
 }: Props) {
   const [mounted, setMounted] = useState(false);
   const [isOpen, setIsOpen] = useState(Boolean(imgPath));
@@ -350,6 +472,9 @@ export default function SampleImageViewer({
                 <SampleMetadataOverlay metadata={metadata} />
               )}
             </div>
+            {identity && identitySample && (
+              <IdentityStrip sample={identitySample} identity={identity} source={identitySource} />
+            )}
             {/* # make full width */}
             <div className="bg-gray-950 text-sm flex justify-between items-center px-4 py-2">
               <div className="flex-1 relative h-10 min-w-0">

@@ -12,9 +12,12 @@ import {
   driftSignals,
   excludedReasonLabel,
   buildRetentionSeries,
+  categoryBestMedian,
+  checkpointHeadline,
   fmtScore,
   fmtSigned,
   formatPairId,
+  sampleCountsLabel,
   highestMedianSteps,
   invertPairComparison,
   pairInOrientation,
@@ -576,4 +579,101 @@ test('formatPairId shows the 1-based prompt number without touching the raw id',
     steps: [],
   });
   assert.deepEqual(promptIndicesInReport(doc), [7]);
+});
+
+test('sampleCountsLabel speaks one vocabulary and hides zeros', () => {
+  assert.equal(sampleCountsLabel({ evaluated: 22, ambiguous: 0, no_face: 0, failed: 0 }), '22 ok');
+  assert.equal(
+    sampleCountsLabel({ evaluated: 16, ambiguous: 6, no_face: 0, failed: 0, subject_absent: 2 }),
+    '16 ok · 6 amb · 2 abs',
+  );
+  assert.equal(sampleCountsLabel({ evaluated: 0, ambiguous: 1, no_face: 3, failed: 1 }), '0 ok · 1 amb · 3 no-face · 1 fail');
+});
+
+test('checkpointHeadline leads with the peak and never calls it best', () => {
+  const doc = report({
+    steps: [stepEntry(1000, 0.55), stepEntry(1500, 0.59), stepEntry(2000, 0.57)],
+    pairs: [
+      {
+        a: { step: 1500, is_raw: false, label: '1500' },
+        b: { step: 2000, is_raw: false, label: '2000' },
+        models: {
+          'arcface:training': {
+            n_pairs: 4,
+            diff_median: -0.02,
+            ci_low: -0.03,
+            ci_high: -0.01,
+            wins_a: 4,
+            wins_b: 0,
+            ties: 0,
+            verdict: 'lower',
+            excluded: [],
+          },
+        },
+      },
+    ],
+  });
+  const line = checkpointHeadline(doc, 'arcface', 'training');
+  assert.ok(line);
+  assert.match(line, /^Highest ArcFace median at 1500 — 0\.590 against a 0\.580 reference band/);
+  assert.match(line, /real difference in favour of the peak checkpoint/);
+  assert.doesNotMatch(line, /best|winner|confirmed/i);
+  // latest is the peak -> no comparison wording at all
+  const single = checkpointHeadline(report({ steps: [stepEntry(1000, 0.55), stepEntry(2000, 0.61)] }), 'arcface', 'training');
+  assert.ok(single);
+  assert.match(single, /the latest checkpoint/);
+  assert.doesNotMatch(single, /tied|real difference/);
+  // tied when the CI straddles zero, and null with no medians
+  const tied = checkpointHeadline(
+    report({
+      // peak at the earlier step, latest below it, CI straddling 0
+      steps: [stepEntry(1000, 0.58), stepEntry(2000, 0.57)],
+      pairs: [
+        {
+          a: { step: 1000, is_raw: false, label: '1000' },
+          b: { step: 2000, is_raw: false, label: '2000' },
+          models: {
+            'arcface:training': {
+              n_pairs: 4,
+              diff_median: 0.02,
+              ci_low: -0.01,
+              ci_high: 0.05,
+              wins_a: 1,
+              wins_b: 3,
+              ties: 0,
+              verdict: 'none',
+              excluded: [],
+            },
+          },
+        },
+      ],
+    }),
+    'arcface',
+    'training',
+  );
+  assert.match(tied ?? '', /treat them as tied/);
+  assert.equal(checkpointHeadline(report({ steps: [] }), 'arcface', 'training'), null);
+});
+
+test('categoryBestMedian highlights one max per column, across checkpoints', () => {
+  const steps = [
+    {
+      ...stepEntry(1000, 0.5),
+      by_category: {
+        solo: { arcface: { training: { n: 3, median: 0.71, p10: null, p25: null, p75: null, p90: null, iqr: null } } },
+        multi: { arcface: { training: { n: 2, median: 0.42, p10: null, p25: null, p75: null, p90: null, iqr: null } } },
+      },
+    },
+    {
+      ...stepEntry(2000, 0.6),
+      by_category: {
+        solo: { arcface: { training: { n: 3, median: 0.63, p10: null, p25: null, p75: null, p90: null, iqr: null } } },
+        multi: { arcface: { training: { n: 2, median: 0.47, p10: null, p25: null, p75: null, p90: null, iqr: null } } },
+      },
+    },
+  ];
+  const best = categoryBestMedian(steps, ['solo', 'multi', 'gate-no-trigger'], 'arcface', 'training');
+  assert.equal(best.solo, 0.71); // earlier checkpoint wins this column
+  assert.equal(best.multi, 0.47); // later checkpoint wins this one
+  assert.equal(best['gate-no-trigger'], -Infinity); // no data -> nothing highlighted
 });

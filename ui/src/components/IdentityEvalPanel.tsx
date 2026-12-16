@@ -4,7 +4,7 @@
 // upload), device selector, run/cancel with progress, models indicator and
 // the per-step summary. Opened from the Samples toolbar; does not change
 // the sample grid when unused.
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import classNames from 'classnames';
 import { LuLoader, LuRefreshCw, LuX } from 'react-icons/lu';
 import { FaPlay, FaStop, FaTrash } from 'react-icons/fa';
@@ -15,6 +15,7 @@ import {
   absenceVerdict,
   classifyFaceLevel,
   groupSummariesByStep,
+  nextStepHint,
   normalizeRefPath,
   promptLabel,
   sampleCropSource,
@@ -27,7 +28,8 @@ import {
   type IdentitySelection,
   type IdentitySource,
 } from '@/utils/identityEval';
-import { leakLevelLabel } from '@/utils/identityCheckpoint';
+import { leakLevelLabel, sampleCountsLabel } from '@/utils/identityCheckpoint';
+import usePersistentState from '@/hooks/usePersistentState';
 import { encodeFilePathForUrl } from '@/utils/basic';
 import IdentityCheckpointSection from './IdentityCheckpointSection';
 import { openConfirm } from './ConfirmModal';
@@ -40,6 +42,8 @@ const STATUS_BADGE: Record<string, string> = {
   needs_review: 'border-amber-400/60 text-amber-700 dark:text-amber-300',
   no_face: 'border-gray-400/50 text-gray-600 dark:text-gray-400',
   error: 'border-red-400/60 text-red-600 dark:text-red-400',
+  // an uninstalled model is neutral information, never a red alarm
+  missing: 'border-gray-400/50 text-gray-500 dark:text-gray-400',
 };
 
 function imageUrl(path: string): string {
@@ -125,7 +129,7 @@ function SampleScoreChip({
         'rounded border px-1.5 py-0.5 tabular-nums hover:bg-gray-100 dark:hover:bg-gray-800',
         tone === 'high'
           ? 'border-emerald-400/60 text-emerald-700 dark:text-emerald-300'
-          : 'border-red-400/50 text-red-600 dark:text-red-400',
+          : 'border-gray-400/60 text-gray-600 dark:text-gray-300',
       )}
       onClick={() => onOpen(sample.path)}
       title={`Step ${sample.step?.toLocaleString()} · ${promptLabel(sample.prompt_idx)}\n${scoreBits.join(' · ')}\nclick to open`}
@@ -148,6 +152,8 @@ function RefThumb({ image, selected, onClick }: { image: IdentityRefImage; selec
     <button
       type="button"
       onClick={onClick}
+      aria-label={`${image.name} — ${label}`}
+      aria-pressed={selected}
       title={`${image.name}\n${label}`}
       className={classNames(
         'relative block h-14 w-14 shrink-0 overflow-hidden rounded border-2 transition',
@@ -169,9 +175,11 @@ function RefSection({
   onToggleExclude,
   onPickFace,
   onRemove,
+  loading = false,
 }: {
   title: string;
   images: IdentityRefImage[];
+  loading?: boolean;
   source: IdentitySource;
   selection: IdentityEvalApi['selection'];
   onToggleExclude: (image: IdentityRefImage, excluded: boolean) => void;
@@ -187,7 +195,7 @@ function RefSection({
   if (images.length === 0) {
     return (
       <div className="rounded border border-dashed border-gray-300 p-2 text-xs text-gray-500 dark:border-gray-600 dark:text-gray-400">
-        {title}: none
+        {loading ? `${title}: discovering faces…` : `${title}: none yet`}
       </div>
     );
   }
@@ -225,6 +233,8 @@ function RefSection({
                   type="button"
                   onClick={() => onPickFace(openImage, face.index)}
                   className={classNames('rounded p-0 transition', picked ? 'ring-2 ring-blue-500' : 'opacity-80 hover:opacity-100')}
+                  aria-label={`Use face ${face.index + 1} of ${openImage.name} (detection ${face.det_score.toFixed(2)})`}
+                  aria-pressed={picked}
                   title={`Use face ${face.index + 1} (det ${face.det_score.toFixed(2)})`}
                 >
                   <FaceCropThumb src={openImage.path} bbox={face.bbox} />
@@ -419,6 +429,8 @@ function MultiPersonSamples({
                         <button
                           type="button"
                           onClick={() => onSavePick(sample, isSubject ? null : face.index)}
+                          aria-label={isSubject ? `Face ${face.index + 1} is the subject — click to un-pick` : `Make face ${face.index + 1} the subject of ${sample.filename}`}
+                          aria-pressed={isSubject}
                           className={classNames(
                             'block shrink-0 rounded p-0 transition',
                             isSubject ? 'ring-2 ring-blue-500' : twin ? 'ring-2 ring-purple-500' : 'opacity-90 hover:opacity-100',
@@ -707,7 +719,7 @@ interface IdentityEvalPanelProps {
 
 export default function IdentityEvalPanel({ job, identity, samplePaths, onClose, onOpenSample, onFilterStep }: IdentityEvalPanelProps) {
   const { refs, selection, results, resolvedSamples, progress, running, loading, error, source, report, reportLoading } = identity;
-  const [deviceMode, setDeviceMode] = useState<'auto' | 'gpu' | 'cpu'>('auto');
+  const [deviceMode, setDeviceMode] = usePersistentState<'auto' | 'gpu' | 'cpu'>(`${job.id}:device`, 'auto');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -796,87 +808,135 @@ export default function IdentityEvalPanel({ job, identity, samplePaths, onClose,
   const maxMedianArcface = summaries.reduce((acc, row) => Math.max(acc, row.medianArcface ?? -Infinity), -Infinity);
   const maxMedianSface = summaries.reduce((acc, row) => Math.max(acc, row.medianSface ?? -Infinity), -Infinity);
 
-  return (
-    <div className="absolute inset-y-0 right-0 z-[15] flex w-[420px] max-w-[92vw] flex-col border-l border-gray-300 bg-gray-50 text-sm text-gray-900 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100">
-      <div className="flex items-center justify-between border-b border-gray-300 px-3 py-2 dark:border-gray-700">
-        <h3 className="text-sm font-semibold">Identity Evaluation</h3>
-        <div className="flex items-center gap-2">
-          <button type="button" className={controlClass} title="Re-discover references" onClick={() => identity.loadRefs(true)}>
-            <LuRefreshCw className={classNames('inline', loading && 'animate-spin')} />
-          </button>
-          <button type="button" className={controlClass} onClick={onClose} aria-label="Close identity panel">
-            <LuX className="inline" />
-          </button>
-        </div>
-      </div>
+  // ---- layout and guidance ------------------------------------------------
+  const scoredCount = results?.samples.length ?? 0;
+  const heroRef = trainingImages.find(image => image.status === 'ok') ?? trainingImages[0] ?? null;
+  const datasetPath = typeof refs?.training?.datasets?.[0] === 'string' ? (refs.training.datasets[0] as string) : null;
+  const datasetLabel = datasetPath
+    ? (datasetPath
+        .split(/[\\/]/)
+        .filter(Boolean)
+        .pop() ?? null)
+    : null;
+  const deviceResolved = results?.device?.resolved ?? null;
+  const deviceRequested = results?.device?.requested ?? null;
+  const deviceWarnings = [...(results?.device?.warnings ?? []), ...(results?.warnings ?? [])];
+  const unpickedMulti = results?.samples.filter(sample => sample.status === 'ambiguous').length ?? 0;
+  const absentMarks = Object.values(samplePicks ?? {}).filter(pick => pick?.subject_absent).length;
+  const hint = nextStepHint({
+    running,
+    refsLoading: loading,
+    hasRefs: trainingImages.length + externalImages.length > 0,
+    trainingRefs: trainingImages.length,
+    scoredSamples: scoredCount,
+    unpickedMulti,
+    absentMarks,
+    hasReport: report != null,
+  });
+  const refsGroup = useRef<HTMLDetailsElement | null>(null);
+  const samplesGroup = useRef<HTMLDetailsElement | null>(null);
+  const checkpointsGroup = useRef<HTMLDetailsElement | null>(null);
+  const scrollTo = (target: HTMLDetailsElement | null) => {
+    if (!target) return;
+    target.open = true;
+    target.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  };
+  const runHintAction = () => {
+    switch (hint.action) {
+      case 'refs':
+        identity.loadRefs(true);
+        break;
+      case 'run':
+        handleRun();
+        break;
+      case 'picks':
+      case 'absent':
+        scrollTo(samplesGroup.current);
+        break;
+      case 'report':
+        identity.loadReport();
+        break;
+      default:
+        break;
+    }
+  };
+  const [tagsDirty, setTagsDirty] = useState(false);
+  const handleClose = useCallback(() => {
+    if (!tagsDirty) {
+      onClose();
+      return;
+    }
+    openConfirm({
+      title: 'Discard unsaved prompt tags?',
+      message: 'Your prompt-category edits were not saved. Closing the panel discards them.',
+      type: 'warning',
+      confirmText: 'Discard',
+      onConfirm: onClose,
+    });
+  }, [tagsDirty, onClose]);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      handleClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [handleClose]);
+  const handleRemoveExternal = (image: IdentityRefImage) => {
+    openConfirm({
+      title: 'Remove this reference?',
+      message: `“${image.name}” is deleted from the external reference set. Adding it back re-runs face detection.`,
+      type: 'warning',
+      confirmText: 'Remove',
+      onConfirm: () => identity.removeExternal([image.name]),
+    });
+  };
 
-      <div className="flex-1 space-y-4 overflow-y-auto p-3">
-        <p className="text-xs text-gray-500 dark:text-gray-400">
-          Scores every sample against your reference photos with two face-recognition models — higher means closer to
-          the reference face (1.0 = identical). Use it to see where likeness peaks and to compare checkpoints.
-        </p>
-        <details className="text-xs text-gray-500 dark:text-gray-400">
-          <summary className="cursor-pointer select-none font-medium text-gray-600 dark:text-gray-300">
-            How to read these numbers
-          </summary>
-          <ul className="mt-1 list-disc space-y-0.5 pl-4">
-            <li>
-              <span className="font-medium">ArcFace / SFace</span> are two independent face-recognition models. Their
-              scales differ — never compare an ArcFace number to an SFace number.
-            </li>
-            <li>
-              The <span className="font-medium">leave-one-out (LOO) band</span> shown in parentheses is how similar your
-              reference photos are to <em>each other</em> — a same-person baseline. Strong generated faces often land
-              near or slightly above it; well below it means weak likeness.
-            </li>
-            <li>
-              Sample counts: <span className="font-medium">ok</span> = one face, scored ·{' '}
-              <span className="font-medium">amb</span> = ambiguous, multiple faces found ·{' '}
-              <span className="font-medium">abs</span> = marked subject-absent (no-trigger prompt) ·{' '}
-              <span className="font-medium">fail</span> = no face or error.
-            </li>
-            <li>
-              <span className="font-medium">▲</span> marks the highest median — where similarity peaks. When checkpoints
-              are close, trust the “Checkpoint comparison” paired verdicts (a difference is only real when its 95%
-              confidence interval excludes 0), then judge the samples by eye.
-            </li>
-          </ul>
-        </details>
-        {error && (
-          <div className="rounded border border-red-400/60 bg-red-500/10 p-2 text-xs text-red-700 dark:text-red-300">{error}</div>
-        )}
-        {progress?.error && (
-          <div className="rounded border border-red-400/60 bg-red-500/10 p-2 text-xs text-red-700 dark:text-red-300">
-            Evaluation worker failed: {progress.error}{' '}
-            <span className="text-gray-500 dark:text-gray-400">(details in output/{job.name}/identity_eval/run.log)</span>
+
+  return (
+    <div
+      role="complementary"
+      aria-label="Identity evaluation panel"
+      className="absolute inset-y-0 right-0 z-[15] flex w-[420px] max-w-[92vw] flex-col border-l border-gray-300 bg-gray-50 text-sm text-gray-900 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
+    >
+      {/* subject first: this panel is about one person's face, not about models */}
+      <div className="flex items-start gap-2 border-b border-gray-300 px-3 py-2 dark:border-gray-700">
+        {heroRef && heroRef.faces[0] ? (
+          <FaceCropThumb src={heroRef.path} bbox={heroRef.faces[0].bbox} size={36} />
+        ) : (
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded border border-dashed border-gray-400 text-[9px] text-gray-500 dark:text-gray-400">
+            no ref
           </div>
         )}
-
-        {/* models */}
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span
-            className={classNames(
-              'rounded-full border px-2 py-0.5',
-              arcfaceOn ? STATUS_BADGE.ok : STATUS_BADGE.error,
-            )}
-            title={models.arcface?.reason ?? '~/.insightface/models/buffalo_l'}
-          >
-            ArcFace {arcfaceOn ? 'active' : 'missing'}
-          </span>
-          <span
-            className={classNames('rounded-full border px-2 py-0.5', sfaceOn ? STATUS_BADGE.ok : STATUS_BADGE.no_face)}
-            title={models.sface?.reason ?? 'models/face/face_recognition_sface_2021dec.onnx (Apache-2.0, user-supplied)'}
-          >
-            SFace {sfaceOn ? 'active' : 'not installed'}
-          </span>
-          {!sfaceOn && (
-            <span className="text-gray-500 dark:text-gray-400">
-              permissive SFace-only mode available once installed (<code>docs/identity_eval.md</code>)
-            </span>
-          )}
+        <div className="min-w-0 flex-1">
+          <p className="text-[10px] uppercase tracking-wide text-gray-500 dark:text-gray-400">Identity evaluation</p>
+          <h3 className="truncate text-sm font-semibold" title={datasetPath ?? job.name}>
+            {job.name}
+          </h3>
+          <p className="truncate text-[11px] text-gray-500 dark:text-gray-400">
+            {trainingImages.length} reference photo{trainingImages.length === 1 ? '' : 's'}
+            {datasetLabel ? ` · ${datasetLabel}` : ''}
+            {scoredCount > 0 ? ` · ${scoredCount} scored` : ''}
+          </p>
         </div>
+        <button
+          type="button"
+          className={controlClass}
+          title="Re-discover reference faces"
+          aria-label="Re-discover reference faces"
+          onClick={() => identity.loadRefs(true)}
+        >
+          <LuRefreshCw className={classNames('inline', loading && 'animate-spin')} />
+        </button>
+        <button type="button" className={controlClass} onClick={handleClose} aria-label="Close identity panel">
+          <LuX className="inline" />
+        </button>
+      </div>
 
-        {/* source + device + run */}
+      <div className="flex-1 space-y-3 overflow-y-auto p-3">
+        {/* run bar: the primary action and its state stay above the fold */}
         <div className="space-y-2 rounded border border-gray-300 p-2 dark:border-gray-600">
           <div className="flex items-center gap-2">
             <span className="text-xs text-gray-500 dark:text-gray-400">References</span>
@@ -886,9 +946,12 @@ export default function IdentityEvalPanel({ job, identity, samplePaths, onClose,
                   key={mode}
                   type="button"
                   onClick={() => identity.setSource(mode)}
+                  aria-pressed={source === mode}
                   className={classNames(
                     'px-2 py-1 capitalize',
-                    source === mode ? 'bg-blue-500 text-white' : 'bg-white text-gray-700 hover:bg-gray-100 dark:bg-gray-900 dark:text-gray-300 dark:hover:bg-gray-800',
+                    source === mode
+                      ? 'bg-blue-500 text-white'
+                      : 'bg-white text-gray-700 hover:bg-gray-100 dark:bg-gray-900 dark:text-gray-300 dark:hover:bg-gray-800',
                   )}
                 >
                   {mode}
@@ -897,7 +960,12 @@ export default function IdentityEvalPanel({ job, identity, samplePaths, onClose,
             </div>
             <label className="ml-auto flex items-center gap-1 text-xs">
               Device
-              <select value={deviceMode} onChange={e => setDeviceMode(e.target.value as 'auto' | 'gpu' | 'cpu')} className={controlClass}>
+              <select
+                value={deviceMode}
+                onChange={e => setDeviceMode(e.target.value as 'auto' | 'gpu' | 'cpu')}
+                className={controlClass}
+                title="Auto keeps the evaluation off the training GPU while a job is running"
+              >
                 <option value="auto">Auto</option>
                 <option value="gpu">GPU</option>
                 <option value="cpu">CPU</option>
@@ -915,7 +983,7 @@ export default function IdentityEvalPanel({ job, identity, samplePaths, onClose,
                 className={classNames(controlClass, 'flex items-center gap-1')}
                 onClick={handleRun}
                 disabled={samplePaths.length === 0}
-                title="Score all current samples against the selected reference sources"
+                title="Score every sample of this job (all steps) against the selected reference sources"
               >
                 <FaPlay className="inline" /> Evaluate {samplePaths.length} samples
               </button>
@@ -924,6 +992,39 @@ export default function IdentityEvalPanel({ job, identity, samplePaths, onClose,
               <span className={classNames('text-xs', results.completed ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400')}>
                 {results.completed ? 'complete' : 'partial'} · {results.samples.length} scored
               </span>
+            )}
+            {!running && samplePaths.length > 0 && <span className="text-[10px] text-gray-500 dark:text-gray-400">all steps</span>}
+          </div>
+          {/* what the run actually used, and where it had to compromise */}
+          <div className="flex flex-wrap items-center gap-1 text-[10px]">
+            <span
+              className={classNames('rounded-full border px-1.5 py-0.5', arcfaceOn ? STATUS_BADGE.ok : STATUS_BADGE.missing)}
+              title={models.arcface?.reason ?? 'ArcFace weights (~/.insightface/models/buffalo_l)'}
+            >
+              ArcFace {arcfaceOn ? 'active' : 'missing'}
+            </span>
+            <span
+              className={classNames('rounded-full border px-1.5 py-0.5', sfaceOn ? STATUS_BADGE.ok : STATUS_BADGE.missing)}
+              title={models.sface?.reason ?? 'SFace weights (user-supplied, Apache-2.0)'}
+            >
+              SFace {sfaceOn ? 'active' : 'not installed'}
+            </span>
+            {deviceResolved && (
+              <span className="rounded-full border border-gray-400/50 px-1.5 py-0.5 text-gray-600 dark:text-gray-300">
+                {deviceRequested ?? 'auto'} → {deviceResolved}
+              </span>
+            )}
+            {deviceWarnings.length > 0 && (
+              <details className="text-amber-700 dark:text-amber-300">
+                <summary className="cursor-pointer select-none">
+                  {deviceWarnings.length} device warning{deviceWarnings.length === 1 ? '' : 's'}
+                </summary>
+                <ul className="mt-0.5 list-disc space-y-0.5 pl-4 text-gray-500 dark:text-gray-400">
+                  {deviceWarnings.slice(0, 6).map((warning, index) => (
+                    <li key={index}>{warning}</li>
+                  ))}
+                </ul>
+              </details>
             )}
           </div>
           {(running || progress) && (
@@ -942,199 +1043,335 @@ export default function IdentityEvalPanel({ job, identity, samplePaths, onClose,
               </div>
             </div>
           )}
-        </div>
-
-        {/* references */}
-        <div className="space-y-3">
-          <RefSection
-            title="Training references"
-            source="training"
-            images={trainingImages}
-            selection={selection}
-            onToggleExclude={handleToggleExclude('training')}
-            onPickFace={handlePickFace('training')}
-          />
-          <div className="space-y-2">
-            <RefSection
-              title="External references"
-              source="external"
-              images={externalImages}
-              selection={selection}
-              onToggleExclude={handleToggleExclude('external')}
-              onPickFace={handlePickFace('external')}
-              onRemove={image => identity.removeExternal([image.name])}
-            />
-            <div>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                multiple
-                className="hidden"
-                onChange={e => {
-                  const files = Array.from(e.target.files ?? []);
-                  if (files.length > 0) identity.addExternalFiles(files);
-                  e.target.value = '';
+          {/* errors sit next to the controls that produced them, with a way out */}
+          {error && (
+            <div className="flex items-start gap-2 rounded border border-red-400/60 bg-red-500/10 p-2 text-[11px] text-red-700 dark:text-red-300">
+              <span className="min-w-0 flex-1">{error}</span>
+              <button
+                type="button"
+                className={classNames(controlClass, 'shrink-0 px-1.5 py-0.5 text-[10px]')}
+                onClick={() => {
+                  identity.loadRefs(false);
+                  void identity.loadReport();
                 }}
-              />
-              <button type="button" className={controlClass} onClick={() => fileInputRef.current?.click()}>
-                Add images…
+              >
+                Re-sync
               </button>
-              <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                External refs test generalization on unseen photos; training-ref similarity partly measures memorization.
-                Stored content-addressed under <code>output/{job.name}/identity_eval/external_refs</code>.
-              </p>
             </div>
-          </div>
+          )}
+          {progress?.error && (
+            <div className="rounded border border-red-400/60 bg-red-500/10 p-2 text-[11px] text-red-700 dark:text-red-300">
+              The worker stopped: {progress.error}. Details are in{' '}
+              <code className="break-all">output/{job.name}/identity_eval/run.log</code>.
+            </div>
+          )}
         </div>
 
-        {/* multi-person samples: subject picker + leakage inspection (Phase 2e) */}
-        {results && results.samples.length > 0 && (
-          <MultiPersonSamples
-            samples={results.samples}
-            picks={samplePicks}
-            trainingRefs={trainingImages}
-            externalRefs={externalImages}
-            results={results}
-            source={activeSource}
-            onSavePick={handleSaveSamplePick}
-            onMarkAbsent={handleMarkAbsent}
-            onToggleTwin={handleToggleTwin}
-            onOpenSample={onOpenSample}
-          />
-        )}
+        {/* one instruction at a time: what this panel needs from you next */}
+        <div className="flex items-start gap-2 rounded border border-blue-400/40 bg-blue-500/[0.06] px-2 py-1.5 text-[11px] leading-snug">
+          <span className="min-w-0 flex-1">
+            <span className="font-medium">Next: </span>
+            {hint.text}
+          </span>
+          {hint.action && (
+            <button
+              type="button"
+              className={classNames(controlClass, 'shrink-0 px-1.5 py-0.5 text-[10px]')}
+              onClick={runHintAction}
+            >
+              {hint.action === 'refs'
+                ? 'Re-scan'
+                : hint.action === 'run'
+                  ? 'Run'
+                  : hint.action === 'report'
+                    ? 'Recompute'
+                    : 'Open'}
+            </button>
+          )}
+        </div>
 
-        {/* trigger adherence: samples where the subject is deliberately absent */}
-        {results && results.samples.length > 0 && (
-          <TriggerAdherence
-            samples={results.samples}
-            picks={samplePicks}
-            results={results}
-            source={activeSource}
-            onMarkAbsent={handleMarkAbsent}
-            onOpenSample={onOpenSample}
-          />
-        )}
+        {/* jump bar: three groups instead of twelve stacked cards */}
+        <nav aria-label="Identity panel sections" className="flex flex-wrap gap-1">
+          {(
+            [
+              ['References', refsGroup],
+              ['Samples & picks', samplesGroup],
+              ['Checkpoints', checkpointsGroup],
+            ] as const
+          ).map(([label, target]) => (
+            <button
+              key={label}
+              type="button"
+              className={classNames(controlClass, 'px-1.5 py-0.5 text-[10px]')}
+              onClick={() => scrollTo(target.current)}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
 
-        {/* summary */}
-        {results && results.samples.length > 0 && (
-          <div className="space-y-2 rounded border border-gray-300 p-2 dark:border-gray-600">
-            <div className="flex items-baseline justify-between">
-              <span className="text-xs font-semibold">Summary by step</span>
-              <span className="text-xs text-gray-500 dark:text-gray-400">
-                {activeSource === 'combined' ? 'training + external' : activeSource} refs
-              </span>
+        {/* 1. references */}
+        <details
+          ref={refsGroup}
+          open={trainingImages.length === 0 && externalImages.length === 0}
+          className="rounded border border-gray-300 dark:border-gray-600"
+        >
+          <summary className="cursor-pointer select-none px-2 py-1 text-xs font-semibold">
+            References
+            <span className="font-normal text-gray-500 dark:text-gray-400">
+              {' '}
+              · {trainingImages.length} training · {externalImages.length} external
+            </span>
+          </summary>
+          <div className="space-y-3 p-2">
+            <RefSection
+              title="Training references"
+              source="training"
+              images={trainingImages}
+              selection={selection}
+              loading={loading}
+              onToggleExclude={handleToggleExclude('training')}
+              onPickFace={handlePickFace('training')}
+            />
+            <div className="space-y-2">
+              <RefSection
+                title="External references"
+                source="external"
+                images={externalImages}
+                selection={selection}
+                loading={loading}
+                onToggleExclude={handleToggleExclude('external')}
+                onPickFace={handlePickFace('external')}
+                onRemove={image => handleRemoveExternal(image)}
+              />
+              <div>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  multiple
+                  className="hidden"
+                  onChange={e => {
+                    const files = Array.from(e.target.files ?? []);
+                    if (files.length > 0) identity.addExternalFiles(files);
+                    e.target.value = '';
+                  }}
+                />
+                <button type="button" className={controlClass} onClick={() => fileInputRef.current?.click()}>
+                  Add images…
+                </button>
+                <p className="mt-1 text-[10px] text-gray-500 dark:text-gray-400">
+                  External references test generalization on photos the training never saw; training-ref similarity partly
+                  measures memorization.
+                </p>
+              </div>
             </div>
-            <table className="w-full table-fixed text-xs tabular-nums">
-              <thead>
-                <tr className="text-gray-500 dark:text-gray-400">
-                  <th className="text-left font-medium">Step</th>
-                  <th
-                    className="font-medium"
-                    title="Median ArcFace similarity to the reference faces — higher = closer. ArcFace and SFace use different scales; never compare across models."
-                  >
-                    ArcFace med
-                  </th>
-                  <th className="font-medium" title="Median SFace similarity to the reference faces — higher = closer">
-                    SFace med
-                  </th>
-                  <th
-                    className="font-medium"
-                    title="Sample counts: ok = one face, scored · amb = ambiguous, multiple faces found · abs = you marked the subject absent (no-trigger prompt) · fail = no face or error"
-                  >
-                    ok/amb/abs/fail
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {summaries.map(row => {
-                  const bestA = row.medianArcface != null && row.medianArcface === maxMedianArcface;
-                  const bestS = row.medianSface != null && row.medianSface === maxMedianSface;
-                  return (
-                    <tr key={row.step} className="border-t border-gray-200 dark:border-gray-700">
-                      <td className="py-0.5 text-left">{row.step.toLocaleString()}</td>
-                      <td
-                        className={classNames(
-                          'py-0.5 text-center',
-                          bestA && 'bg-blue-500/10 font-semibold text-gray-900 dark:text-gray-50',
-                        )}
-                      >
-                        {bestA && (
-                          <span title="highest median across steps" className="text-blue-500">
-                            ▲
-                          </span>
-                        )}{' '}
-                        {row.medianArcface?.toFixed(3) ?? '–'}
-                        {looArcface !== null && <span className="text-gray-400"> ({looArcface.toFixed(3)})</span>}
-                      </td>
-                      <td
-                        className={classNames(
-                          'py-0.5 text-center',
-                          bestS && 'bg-blue-500/10 font-semibold text-gray-900 dark:text-gray-50',
-                        )}
-                      >
-                        {bestS && (
-                          <span title="highest median across steps" className="text-blue-500">
-                            ▲
-                          </span>
-                        )}{' '}
-                        {row.medianSface?.toFixed(3) ?? '–'}
-                        {looSface !== null && <span className="text-gray-400"> ({looSface.toFixed(3)})</span>}
-                      </td>
-                      <td className="py-0.5 text-center text-gray-500 dark:text-gray-400">
-                        {row.evaluated}/{row.ambiguous}
-                        <span className={row.absent > 0 ? 'text-sky-600 dark:text-sky-400' : ''}>/{row.absent}</span>/{row.failed}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-            <p className="text-xs text-gray-500 dark:text-gray-400">
-              Numbers in parentheses are the leave-one-out (LOO) reference band: each reference photo scored against
-              the others — how similar real photos of this person are to each other. It is a same-person baseline, not
-              an upper bound: a generated face that captures the shared identity can score above it. ▲ marks the
-              highest median; medians exclude ambiguous, failed and subject-absent samples.
-            </p>
-            {latestSummary && latestSummary.highest.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1 text-xs">
-                <span className="text-gray-500 dark:text-gray-400">
-                  highest at step {latestSummary.step.toLocaleString()}:
-                </span>
-                {latestSummary.highest.map(sample => (
-                  <SampleScoreChip key={sample.filename} sample={sample} source={activeSource} tone="high" onOpen={onOpenSample} />
-                ))}
-              </div>
-            )}
-            {latestSummary && latestSummary.lowest.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1 text-xs">
-                <span className="text-gray-500 dark:text-gray-400">
-                  lowest at step {latestSummary.step.toLocaleString()}:
-                </span>
-                {latestSummary.lowest.map(sample => (
-                  <SampleScoreChip key={sample.filename} sample={sample} source={activeSource} tone="low" onOpen={onOpenSample} />
-                ))}
-              </div>
+          </div>
+        </details>
+
+        {/* 2. the two decisions only you can make */}
+        <details ref={samplesGroup} open={unpickedMulti > 0} className="rounded border border-gray-300 dark:border-gray-600">
+          <summary className="cursor-pointer select-none px-2 py-1 text-xs font-semibold">
+            Samples &amp; picks
+            <span className="font-normal text-gray-500 dark:text-gray-400">
+              {unpickedMulti > 0 ? ` · ${unpickedMulti} need a pick` : scoredCount > 0 ? ` · ${scoredCount} scored` : ''}
+              {absentMarks > 0 ? ` · ${absentMarks} marked absent` : ''}
+            </span>
+          </summary>
+          <div className="space-y-3 p-2">
+            {results && results.samples.length > 0 ? (
+              <>
+                <MultiPersonSamples
+                  samples={results.samples}
+                  picks={samplePicks}
+                  trainingRefs={trainingImages}
+                  externalRefs={externalImages}
+                  results={results}
+                  source={activeSource}
+                  onSavePick={handleSaveSamplePick}
+                  onMarkAbsent={handleMarkAbsent}
+                  onToggleTwin={handleToggleTwin}
+                  onOpenSample={onOpenSample}
+                />
+                <TriggerAdherence
+                  samples={results.samples}
+                  picks={samplePicks}
+                  results={results}
+                  source={activeSource}
+                  onMarkAbsent={handleMarkAbsent}
+                  onOpenSample={onOpenSample}
+                />
+              </>
+            ) : (
+              <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                Nothing scored yet — run the evaluation to pick subject faces and mark no-trigger prompts.
+              </p>
             )}
           </div>
-        )}
+        </details>
 
-        {/* checkpoint comparison (Phase 2b) */}
-        {results && results.samples.length > 0 && (
-          <IdentityCheckpointSection
-            report={report}
-            loading={reportLoading}
-            onRefresh={identity.loadReport}
-            onSaveCategories={identity.saveCategories}
-            onOpenSample={filename => {
-              const sample = identity.index.get(filename);
-              if (sample) onOpenSample(sample.path);
-            }}
-            onFilterStep={onFilterStep}
-          />
-        )}
+        {/* 3. the numbers: graph and headline first, tables after */}
+        <details ref={checkpointsGroup} open className="rounded border border-gray-300 dark:border-gray-600">
+          <summary className="cursor-pointer select-none px-2 py-1 text-xs font-semibold">Checkpoints &amp; retention</summary>
+          <div className="space-y-3 p-2">
+            {results && results.samples.length > 0 && (
+              <IdentityCheckpointSection
+                report={report}
+                loading={reportLoading}
+                onRefresh={identity.loadReport}
+                onSaveCategories={identity.saveCategories}
+                onOpenSample={filename => {
+                  const sample = identity.index.get(filename);
+                  if (sample) onOpenSample(sample.path);
+                }}
+                onFilterStep={onFilterStep}
+                storageKey={job.id}
+                onDirtyChange={setTagsDirty}
+              />
+            )}
 
-        {/* footer actions */}
+            {results && results.samples.length > 0 && (
+              <details className="rounded border border-gray-300 dark:border-gray-600">
+                <summary className="cursor-pointer select-none px-2 py-1 text-xs font-medium">
+                  Per-step medians (live from results.json)
+                </summary>
+                <div className="space-y-2 p-2">
+                  <p className="text-[10px] text-gray-500 dark:text-gray-400">
+                    {activeSource === 'combined' ? 'training + external' : activeSource} refs · medians exclude ambiguous,
+                    failed and subject-absent samples
+                  </p>
+                  <table className="w-full table-fixed text-xs tabular-nums">
+                    <thead>
+                      <tr className="text-gray-500 dark:text-gray-400">
+                        <th className="text-left font-medium">Step</th>
+                        <th
+                          className="font-medium"
+                          title="Median ArcFace similarity to the reference faces — higher = closer. ArcFace and SFace use different scales; never compare across models."
+                        >
+                          ArcFace med
+                        </th>
+                        <th className="font-medium" title="Median SFace similarity to the reference faces — higher = closer">
+                          SFace med
+                        </th>
+                        <th className="font-medium" title="Same count vocabulary as the checkpoint table; zero counts are hidden">
+                          samples
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {summaries.map(row => {
+                        const bestA = row.medianArcface != null && row.medianArcface === maxMedianArcface;
+                        const bestS = row.medianSface != null && row.medianSface === maxMedianSface;
+                        return (
+                          <tr key={row.step} className="border-t border-gray-200 dark:border-gray-700">
+                            <td className="py-0.5 text-left">{row.step.toLocaleString()}</td>
+                            <td
+                              className={classNames(
+                                'py-0.5 text-center',
+                                bestA && 'bg-blue-500/10 font-semibold text-gray-900 dark:text-gray-50',
+                              )}
+                            >
+                              {bestA && (
+                                <span title="highest median across steps" className="text-blue-500">
+                                  ▲
+                                </span>
+                              )}{' '}
+                              {row.medianArcface?.toFixed(3) ?? '–'}
+                              {looArcface !== null && <span className="text-gray-400"> ({looArcface.toFixed(3)})</span>}
+                            </td>
+                            <td
+                              className={classNames(
+                                'py-0.5 text-center',
+                                bestS && 'bg-blue-500/10 font-semibold text-gray-900 dark:text-gray-50',
+                              )}
+                            >
+                              {bestS && (
+                                <span title="highest median across steps" className="text-blue-500">
+                                  ▲
+                                </span>
+                              )}{' '}
+                              {row.medianSface?.toFixed(3) ?? '–'}
+                              {looSface !== null && <span className="text-gray-400"> ({looSface.toFixed(3)})</span>}
+                            </td>
+                            <td className="py-0.5 text-center text-gray-500 dark:text-gray-400">
+                              {sampleCountsLabel({
+                                evaluated: row.evaluated,
+                                ambiguous: row.ambiguous,
+                                no_face: 0,
+                                failed: row.failed,
+                                subject_absent: row.absent,
+                              })}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                  <p className="text-[10px] text-gray-500 dark:text-gray-400">
+                    Numbers in parentheses are the LOO band — how similar your reference photos are to each other. ▲ marks
+                    the highest median, not a verdict.
+                  </p>
+                  {latestSummary && latestSummary.highest.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1 text-xs">
+                      <span className="text-gray-500 dark:text-gray-400">
+                        highest at step {latestSummary.step.toLocaleString()}:
+                      </span>
+                      {latestSummary.highest.map(sample => (
+                        <SampleScoreChip key={sample.filename} sample={sample} source={activeSource} tone="high" onOpen={onOpenSample} />
+                      ))}
+                    </div>
+                  )}
+                  {latestSummary && latestSummary.lowest.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1 text-xs">
+                      <span className="text-gray-500 dark:text-gray-400">
+                        lowest at step {latestSummary.step.toLocaleString()}:
+                      </span>
+                      {latestSummary.lowest.map(sample => (
+                        <SampleScoreChip key={sample.filename} sample={sample} source={activeSource} tone="low" onOpen={onOpenSample} />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </details>
+            )}
+          </div>
+        </details>
+
+        {/* help last: the numbers first, the explanation on demand */}
+        <details className="text-xs text-gray-500 dark:text-gray-400">
+          <summary className="cursor-pointer select-none font-medium text-gray-600 dark:text-gray-300">
+            How to read these numbers
+          </summary>
+          <ul className="mt-1 list-disc space-y-0.5 pl-4">
+            <li>
+              <span className="font-medium">ArcFace / SFace</span> are two independent face-recognition models. Their scales
+              differ — never compare an ArcFace number to an SFace number.
+            </li>
+            <li>
+              The <span className="font-medium">leave-one-out (LOO) band</span> is how similar your reference photos are to
+              <em> each other</em> — a same-person baseline. Strong generated faces often land near or slightly above it;
+              well below it means weak likeness.
+            </li>
+            <li>
+              Sample counts: <span className="font-medium">ok</span> = one face, scored ·{' '}
+              <span className="font-medium">amb</span> = multiple faces, no subject picked yet ·{' '}
+              <span className="font-medium">abs</span> = you marked the subject as not in the picture ·{' '}
+              <span className="font-medium">no-face</span> = nothing detected · <span className="font-medium">fail</span> =
+              error.
+            </li>
+            <li>
+              <span className="font-medium">A≠S</span> on a sample card means the two models rank that sample more than a
+              third of the set apart — neither is wrong, but a disagreement is worth a look yourself.
+            </li>
+            <li>
+              <span className="font-medium">▲</span> marks the highest median — where similarity peaks. When checkpoints are
+              close, trust the paired verdicts (a difference is only real when its 95% confidence interval excludes 0), then
+              judge the samples by eye.
+            </li>
+          </ul>
+        </details>
+
+        {/* housekeeping */}
         <div className="flex items-center gap-2 border-t border-gray-300 pt-2 text-xs dark:border-gray-700">
           <button
             type="button"
@@ -1143,7 +1380,7 @@ export default function IdentityEvalPanel({ job, identity, samplePaths, onClose,
             onClick={() =>
               openConfirm({
                 title: 'Clear results',
-                message: 'Delete the evaluation results for this job? References and cache are kept.',
+                message: 'Delete the evaluation results for this job? References and the embedding cache are kept.',
                 type: 'warning',
                 confirmText: 'Clear',
                 onConfirm: () => identity.clear(false),
@@ -1159,14 +1396,14 @@ export default function IdentityEvalPanel({ job, identity, samplePaths, onClose,
             onClick={() =>
               openConfirm({
                 title: 'Clear results and cache',
-                message: 'Delete results and the embedding cache? References re-detect on the next run.',
+                message: 'Delete both the results and the embedding cache? Reference faces are re-detected on the next run.',
                 type: 'warning',
                 confirmText: 'Clear all',
                 onConfirm: () => identity.clear(true),
               })
             }
           >
-            Clear + cache
+            Clear results + cache
           </button>
           {running && <LuLoader className="inline animate-spin text-blue-500" />}
         </div>

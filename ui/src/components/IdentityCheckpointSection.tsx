@@ -9,9 +9,11 @@ import { useEffect, useMemo, useState } from 'react';
 import classNames from 'classnames';
 import { LuLoader, LuRefreshCw } from 'react-icons/lu';
 import IdentityRetentionGraph from './IdentityRetentionGraph';
+import usePersistentState from '@/hooks/usePersistentState';
 import {
   CATEGORY_PRESETS,
-  countsLabel,
+  categoryBestMedian,
+  checkpointHeadline,
   excludedReasonLabel,
   convergencePhrase,
   driftHiddenCount,
@@ -22,10 +24,12 @@ import {
   formatPairId,
   highestMedianSteps,
   leakageRateLabel,
+  modelLabel,
   pairInOrientation,
   promptIndicesInReport,
   retentionCategories,
   retentionWeightsKinds,
+  sampleCountsLabel,
   stepValue,
   stripDomain,
   stripX,
@@ -81,9 +85,13 @@ function ScoreStrip({
               />
             )}
             {(step.strip?.[model]?.[source] ?? []).map(entry => (
+              // one dot per sample: kept out of the tab order (a strip can hold
+              // hundreds of them) but still clickable and named for screen readers
               <button
                 key={entry.f}
                 type="button"
+                tabIndex={-1}
+                aria-label={`${entry.f}: ${modelLabel(model)} ${fmtScore(entry.s)} against the ${source} references`}
                 className="absolute top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-blue-500/80 hover:scale-150 hover:bg-blue-600"
                 style={{ left: `${stripX(entry.s, domain, 100)}%` }}
                 title={`${entry.f}\n${model} ${fmtScore(entry.s)} (${source})`}
@@ -113,7 +121,7 @@ function CategorySelect({
     <div className="flex items-center gap-1">
       <span className="w-6 shrink-0 text-right text-[10px] tabular-nums text-gray-500 dark:text-gray-400">#{promptIdx + 1}</span>
       <span className="min-w-0 flex-1 truncate text-[10px] text-gray-600 dark:text-gray-300" title={text ?? promptLabel(promptIdx)}>
-        {text ?? '(prompt text not in job config)'}
+        {text ?? '(no prompt text for this index in the current job config)'}
       </span>
       <select
         className={classNames(controlClass, 'w-28 px-1 py-0.5 text-[10px]')}
@@ -248,6 +256,8 @@ export default function IdentityCheckpointSection({
   onSaveCategories,
   onOpenSample,
   onFilterStep,
+  storageKey = 'identity',
+  onDirtyChange,
 }: {
   report: CheckpointReport | null;
   loading: boolean;
@@ -255,12 +265,15 @@ export default function IdentityCheckpointSection({
   onSaveCategories: (categories: Record<string, string>) => Promise<boolean>;
   onOpenSample: (filename: string) => void;
   onFilterStep: (step: number) => void;
+  // per-job namespace so the chosen model/source/weights survive a reopen
+  storageKey?: string;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const models = report?.models ?? [];
-  const [model, setModel] = useState<ScoreModel>('arcface');
+  const [model, setModel] = usePersistentState<ScoreModel>(`${storageKey}:checkpoint-model`, 'arcface');
   const effectiveModel: ScoreModel = models.includes(model) ? model : (models[0] as ScoreModel) ?? 'arcface';
   const sources = report?.sources ?? [];
-  const [source, setSource] = useState<ScoreSource>('training');
+  const [source, setSource] = usePersistentState<ScoreSource>(`${storageKey}:checkpoint-source`, 'training');
   const effectiveSource: ScoreSource = sources.includes(source) ? source : (sources[0] as ScoreSource) ?? 'training';
 
   const stepOptions = report?.steps ?? [];
@@ -271,6 +284,8 @@ export default function IdentityCheckpointSection({
   const effectiveA = stepOptions.some(s => stepValue(s) === aValue) ? aValue : defaultA;
   const effectiveB = stepOptions.some(s => stepValue(s) === bValue) ? bValue : defaultB;
   const pair = report && effectiveA && effectiveB ? pairInOrientation(report, effectiveA, effectiveB) : null;
+  // orientation for the colour: is the selected B the later checkpoint?
+  const laterIsB = pair ? pair.b.step >= pair.a.step : true;
 
   const promptIndices = useMemo(() => (report ? promptIndicesInReport(report) : []), [report]);
   const bestSteps = useMemo(
@@ -290,28 +305,38 @@ export default function IdentityCheckpointSection({
   // Retention graph (Phase 2c): weights-kind default follows what the run
   // actually saved (dual-save runs offer EMA/raw; the graph never mixes them).
   const retentionKindOptions = useMemo(() => (report ? retentionWeightsKinds(report) : []), [report]);
-  const [weightsKind, setWeightsKind] = useState<RetentionWeightsKind>('ema');
+  const [weightsKind, setWeightsKind] = usePersistentState<RetentionWeightsKind>(`${storageKey}:retention-weights`, 'ema');
   const effectiveWeights: RetentionWeightsKind = retentionKindOptions.includes(weightsKind)
     ? weightsKind
     : (retentionKindOptions[0] ?? 'ema');
   const categoryOptions = useMemo(() => (report ? retentionCategories(report) : []), [report]);
-  const [category, setCategory] = useState<string | null>(null);
+  // per-category highest median, for the ▲ highlight in the category table
+  const categoryBest = useMemo(
+    () => categoryBestMedian(report?.steps ?? [], categoryOptions, effectiveModel, effectiveSource),
+    [report, categoryOptions, effectiveModel, effectiveSource],
+  );
+  const hasCategorySplit = Boolean(report?.steps.some(step => Object.keys(step.by_category ?? {}).length > 1));
+  const [category, setCategory] = usePersistentState<string | null>(`${storageKey}:retention-category`, null);
   const effectiveCategory = category != null && categoryOptions.includes(category) ? category : null;
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [dirty, setDirty] = useState(false);
   useEffect(() => {
     if (!dirty) setDraft(report?.categories ?? {});
   }, [report, dirty]);
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
 
   if (!report) {
     return (
       <div className="rounded border border-dashed border-gray-300 p-2 text-xs text-gray-500 dark:border-gray-600 dark:text-gray-400">
-        Checkpoint comparison: no report yet — run an evaluation first.
+        No checkpoint report yet. Run an evaluation, then recompute the report to compare steps.
       </div>
     );
   }
-  const modelName = effectiveModel === 'arcface' ? 'ArcFace' : 'SFace';
+  const modelName = modelLabel(effectiveModel);
   const loo = report.refsets?.[effectiveSource]?.loo?.[effectiveModel] ?? null;
+  const headline = checkpointHeadline(report, effectiveModel, effectiveSource);
 
   return (
     <div className="space-y-3 rounded border border-gray-300 p-2 dark:border-gray-600">
@@ -323,11 +348,14 @@ export default function IdentityCheckpointSection({
               key={m}
               type="button"
               disabled={!models.includes(m)}
+              onClick={() => setModel(m)}
+              aria-pressed={effectiveModel === m}
+              aria-label={`Show ${modelLabel(m)} numbers`}
+              title={`Show ${modelLabel(m)} numbers — the two models use different scales and are never compared`}
               className={classNames(
                 'px-1.5 py-0.5 capitalize',
                 effectiveModel === m ? 'bg-blue-500 text-white' : 'bg-white text-gray-700 hover:bg-gray-100 disabled:opacity-40 dark:bg-gray-900 dark:text-gray-300 dark:hover:bg-gray-800',
               )}
-              onClick={() => setModel(m)}
             >
               {m === 'arcface' ? 'A' : 'S'}
             </button>
@@ -346,10 +374,23 @@ export default function IdentityCheckpointSection({
             ))}
           </select>
         )}
-        <button type="button" className={classNames(controlClass, 'px-1.5 py-0.5 text-[10px]')} title="Recompute report" onClick={onRefresh}>
+        <button
+          type="button"
+          className={classNames(controlClass, 'px-1.5 py-0.5 text-[10px]')}
+          title="Recompute the report from the current results"
+          aria-label="Recompute checkpoint report"
+          onClick={onRefresh}
+        >
           {loading ? <LuLoader className="inline animate-spin" size={11} /> : <LuRefreshCw className="inline" size={11} />}
         </button>
       </div>
+
+      {/* the answer first: peak, latest and whether the difference is real */}
+      {headline && (
+        <p className="rounded border border-blue-400/40 bg-blue-500/[0.06] px-2 py-1.5 text-[11px] leading-snug text-gray-700 dark:text-gray-200">
+          {headline}
+        </p>
+      )}
 
       {/* how to read this: the intended workflow, spelled out */}
       <details className="text-[10px] text-gray-500 dark:text-gray-400">
@@ -365,11 +406,6 @@ export default function IdentityCheckpointSection({
             checkpoints are tied — pick between them by looking at the samples.
           </li>
           <li>Every dot in the strips below is one sample — click it to open and judge with your own eyes.</li>
-          <li>
-            The dashed line is the <span className="font-medium">leave-one-out (LOO)</span> band: how similar your
-            reference photos are to each other — a same-person baseline, not a ceiling. Generated faces often land
-            near or above it; well below it means weak likeness.
-          </li>
           <li>
             <span className="font-medium">T−E gap</span> = training-refs median − external-refs median. A gap that grows
             over steps can mean the model is memorizing the training photos instead of learning the face — external
@@ -388,19 +424,6 @@ export default function IdentityCheckpointSection({
           </li>
         </ul>
       </details>
-
-      {/* drift warnings (Phase 2d): amber, statistical, never a verdict */}
-      {report.drift && (
-        <DriftWarnings
-          report={report}
-          drift={report.drift}
-          signals={driftList}
-          hidden={driftHidden}
-          model={effectiveModel}
-          source={effectiveSource}
-          onOpenSample={onOpenSample}
-        />
-      )}
 
       {/* identity retention graph (Phase 2c): two models, two scales, never merged */}
       <div className="space-y-1 rounded border border-gray-300 p-1.5 dark:border-gray-600">
@@ -447,6 +470,20 @@ export default function IdentityCheckpointSection({
         />
       </div>
 
+      {/* drift warnings (Phase 2d): amber, statistical, never a verdict */}
+      {report.drift && (
+        <DriftWarnings
+          report={report}
+          drift={report.drift}
+          signals={driftList}
+          hidden={driftHidden}
+          model={effectiveModel}
+          source={effectiveSource}
+          onOpenSample={onOpenSample}
+        />
+      )}
+
+
       {/* per-checkpoint table: median (p10) + IQR tooltip; leader highlighted, but no best-checkpoint verdict */}
       <table className="w-full table-fixed text-xs tabular-nums">
         <thead>
@@ -454,9 +491,9 @@ export default function IdentityCheckpointSection({
             <th className="text-left font-medium">Checkpoint</th>
             <th
               className="font-medium"
-              title="Sample counts: ok = one face, scored — this already includes multi-person samples resolved by your subject-face picks (shown separately as “N picked”) · amb = ambiguous, multiple faces, no pick yet · nf = no face · fail = error"
+              title="Sample counts, same words everywhere in the panel: ok = one face, scored (multi-person samples resolved by your subject pick are included and noted separately as “N picked”) · amb = multiple faces, no pick yet · abs = you marked the subject as not in the picture · no-face = nothing detected · fail = error. Zero counts are hidden."
             >
-              n ok/amb/nf/fail
+              samples
             </th>
             <th
               className="font-medium"
@@ -505,7 +542,7 @@ export default function IdentityCheckpointSection({
                   {step.label}
                 </td>
                 <td className="py-0.5 text-center text-gray-500 dark:text-gray-400">
-                  {countsLabel(step.counts)}
+                  {sampleCountsLabel(step.counts)}
                   {step.counts.picked ? (
                     <span
                       className="text-blue-500"
@@ -513,15 +550,6 @@ export default function IdentityCheckpointSection({
                     >
                       {' '}
                       ({step.counts.picked} picked)
-                    </span>
-                  ) : null}
-                  {step.counts.subject_absent ? (
-                    <span
-                      className="text-sky-600 dark:text-sky-400"
-                      title={`${step.counts.subject_absent} sample(s) you marked "subject not in this picture" (no-trigger prompts) — excluded from the stats above and checked by the leakage report's adherence block instead`}
-                    >
-                      {' '}
-                      ({step.counts.subject_absent} absent)
                     </span>
                   ) : null}
                 </td>
@@ -650,12 +678,23 @@ export default function IdentityCheckpointSection({
                 </div>
                 <div
                   className={classNames(
-                    comparison.verdict === 'higher' || comparison.verdict === 'lower'
-                      ? 'font-medium text-emerald-700 dark:text-emerald-300'
-                      : 'text-gray-500 dark:text-gray-400',
+                    'font-medium',
+                    // green/amber mean "later/earlier checkpoint is ahead", never
+                    // "statistically real": direction is the useful signal here,
+                    // and the phrase below already spells out the verdict
+                    comparison.verdict === 'none' || comparison.verdict === 'insufficient'
+                      ? 'text-gray-500 dark:text-gray-400'
+                      : (comparison.verdict === 'higher') === laterIsB
+                        ? 'text-emerald-700 dark:text-emerald-300'
+                        : 'text-amber-700 dark:text-amber-300',
                   )}
                 >
                   {verdictPhrase(comparison, effectiveModel, pair.a.label, pair.b.label)}
+                  {(comparison.verdict === 'higher' || comparison.verdict === 'lower') && (
+                    <span className="ml-1 font-normal text-gray-500 dark:text-gray-400">
+                      ({laterIsB ? 'later' : 'earlier'} checkpoint ahead)
+                    </span>
+                  )}
                 </div>
                 {comparison.excluded.length > 0 && (
                   <details className="text-gray-400 dark:text-gray-500">
@@ -697,63 +736,83 @@ export default function IdentityCheckpointSection({
               Save tags
             </button>
           </div>
-          {promptIndices.map(idx => (
-            <CategorySelect
-              key={idx}
-              promptIdx={idx}
-              text={report.prompt_texts?.[String(idx)]}
-              value={draft[String(idx)] ?? ''}
-              onChange={next => {
-                setDraft(prev => ({ ...prev, [String(idx)]: next }));
-                setDirty(true);
-              }}
-            />
-          ))}
-          {report.steps.some(s => Object.keys(s.by_category ?? {}).length > 1) && (
-            <table className="w-full table-fixed text-[10px] tabular-nums">
-              <thead>
-                <tr className="text-gray-500 dark:text-gray-400">
-                  <th className="text-left font-medium">Category</th>
-                  {report.steps.map(step => (
-                    <th key={stepValue(step)} className="font-medium" title={`${step.label}: median ${modelName} (${effectiveSource})`}>
-                      {step.label}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {Object.keys(
-                  Object.fromEntries(
-                    report.steps.flatMap(step =>
-                      Object.entries(step.by_category ?? {}).map(([cat]) => [cat, true] as const),
-                    ),
-                  ),
-                ).map(cat => {
-                  const cell = (step: CheckpointStepEntry) => step.by_category?.[cat]?.[effectiveModel]?.[effectiveSource];
-                  const rowBest = report.steps.reduce((acc, step) => Math.max(acc, cell(step)?.median ?? -Infinity), -Infinity);
-                  return (
-                    <tr key={cat} className="border-t border-gray-200 dark:border-gray-700">
-                      <td className="py-0.5 text-left">{cat}</td>
-                      {report.steps.map(step => {
-                        const stats = cell(step);
-                        const isBest = stats?.median != null && stats.median === rowBest;
-                        return (
-                          <td key={stepValue(step)} className={classNames('py-0.5 text-center', isBest && 'bg-blue-500/10 font-semibold')}>
-                            {isBest && (
-                              <span title="highest median in this prompt category" className="text-blue-500">
-                                ▲
-                              </span>
-                            )}{' '}
-                            {fmtScore(stats?.median)}
-                            <span className="text-gray-400"> ({stats?.n ?? 0})</span>
-                          </td>
-                        );
-                      })}
+          {/* the tagging surface is one row per prompt; with 20+ prompts that
+              is a wall, so it folds away while the table below stays visible */}
+          <details className="rounded border border-gray-300 p-1.5 dark:border-gray-600">
+            <summary className="cursor-pointer select-none text-[10px] font-medium text-gray-600 dark:text-gray-300">
+              Prompt tags · {promptIndices.filter(idx => (draft[String(idx)] ?? '').trim() !== '').length} of{' '}
+              {promptIndices.length} tagged
+            </summary>
+            <div className="mt-1 max-h-64 space-y-1 overflow-y-auto pr-1">
+              {promptIndices.map(idx => (
+                <CategorySelect
+                  key={idx}
+                  promptIdx={idx}
+                  text={report.prompt_texts?.[String(idx)]}
+                  value={draft[String(idx)] ?? ''}
+                  onChange={next => {
+                    setDraft(prev => ({ ...prev, [String(idx)]: next }));
+                    setDirty(true);
+                  }}
+                />
+              ))}
+            </div>
+          </details>
+          {hasCategorySplit && categoryOptions.length > 0 && (
+            <div className="space-y-1">
+              <div
+                className="text-[10px] font-medium text-gray-600 dark:text-gray-300"
+                title={`Median ${modelName} on comparable prompts, split by the tags above (${effectiveSource} refs)`}
+              >
+                Median {modelName} by prompt category
+              </div>
+              {/* one row per checkpoint, one column per tag: the other
+                  orientation needs a column per checkpoint, which cannot fit
+                  this rail and used to overlap into unreadable numbers */}
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[300px] text-[10px] tabular-nums">
+                  <thead>
+                    <tr className="align-bottom text-gray-500 dark:text-gray-400">
+                      <th className="py-0.5 text-left font-medium">Step</th>
+                      {categoryOptions.map(cat => (
+                        <th key={cat} className="px-1 py-0.5 text-center font-medium" title={`${cat}: median ${modelName} (${effectiveSource} refs)`}>
+                          {cat}
+                        </th>
+                      ))}
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                  </thead>
+                  <tbody>
+                    {report.steps.map(step => (
+                      <tr key={stepValue(step)} className="border-t border-gray-200 dark:border-gray-700">
+                        <td className="whitespace-nowrap py-0.5 text-left">{step.label}</td>
+                        {categoryOptions.map(cat => {
+                          const stats = step.by_category?.[cat]?.[effectiveModel]?.[effectiveSource];
+                          const isBest = stats?.median != null && stats.median === categoryBest[cat];
+                          return (
+                            <td
+                              key={cat}
+                              className={classNames('whitespace-nowrap px-1 py-0.5 text-center', isBest && 'bg-blue-500/10 font-semibold')}
+                            >
+                              {isBest && (
+                                <span title="highest median in this prompt category" className="text-blue-500">
+                                  ▲
+                                </span>
+                              )}{' '}
+                              {fmtScore(stats?.median)}
+                              <span className="text-gray-400"> ({stats?.n ?? 0})</span>
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <p className="text-[10px] text-gray-500 dark:text-gray-400">
+                Cell = median {modelName} (samples). ▲ = highest in that column; untagged prompts form their own group, and
+                RAW/EMA checkpoints are separate rows.
+              </p>
+            </div>
           )}
         </div>
       )}

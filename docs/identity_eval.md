@@ -429,6 +429,45 @@ block) are test-pinned to stay in lockstep.
   `formatPairId` (`utils/identityCheckpoint.ts`), and the trigger-adherence
   prompt box reads 1-based numbers and subtracts 1.
 
+## Panel layout (why it is ordered this way)
+
+The panel is an Operate surface: it opens mid-training, often reopened, so it
+leads with the subject and the primary action instead of the method.
+
+- **Header** — the subject, not the models: job name, a reference crop, the
+  reference count and the discovered dataset folder. Model availability and
+  the resolved device moved into the run bar as neutral chips.
+- **Run bar** — reference source, device, Evaluate/Cancel, progress, the
+  device Auto→resolved line with its warnings, and errors inline next to the
+  controls (with a Re-sync action) instead of one shared banner at the top.
+- **Next step** — one instruction computed by `nextStepHint()`
+  (`utils/identityEval.ts`): references → run → subject picks → no-trigger
+  marks → report → read the graph.
+- **Three collapsible groups** (jump bar above them): References · Samples &
+  picks · Checkpoints & retention. The checkpoint section leads with
+  `checkpointHeadline()` — highest median, latest value and whether the
+  paired CI makes the difference real — then the retention graph, then the
+  drift warnings, then the tables.
+- **Prompt categories** — the tag list folds behind a "Prompt tags · N of M
+  tagged" summary, and the medians print as one row per checkpoint with one
+  column per tag (the other orientation needs a column per checkpoint and
+  overlapped into unreadable numbers in this rail; step labels carry "(EMA)"/
+  "(raw)" on dual-save runs). ▲ marks the highest median in each column.
+- **One count vocabulary** — `sampleCountsLabel()` prints `16 ok · 6 amb · 2
+  abs` in both the live per-step table and the checkpoint table; zeros are
+  hidden and `countsLabel()` stays for the slash form in reports.
+- **Colour means direction, never "statistically real"**: emerald = the later
+  checkpoint is ahead, amber = the earlier one, gray = tied/insufficient. Red
+  is reserved for errors and leakage; a low score is neutral, and an
+  uninstalled model is not an alarm.
+- **Full-resolution viewer** — carries the identity strip (status, per-face
+  scores with levels, subject pick, twin mark, "no one is the subject"), so
+  the "judge duplicates at full resolution" instruction lands somewhere the
+  numbers exist.
+- **State survives a reopen** — device, checkpoint model/source, retention
+  weights and the category filter persist per job (`usePersistentState`), and
+  closing with unsaved prompt tags asks before discarding them.
+
 ## Tests
 
 - Python: `testing/integration/test_identity_eval.py` (pure logic always

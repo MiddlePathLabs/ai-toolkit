@@ -216,6 +216,74 @@ export function countsLabel(counts: CheckpointCounts): string {
   return `${counts.evaluated}/${counts.ambiguous}/${counts.no_face}/${counts.failed}`;
 }
 
+// The one sample-count vocabulary every table uses. Zeros are dropped, so a
+// clean step reads "22 ok" rather than "22/0/0/0/0", and the same words mean
+// the same thing in the live summary and the checkpoint table.
+export function sampleCountsLabel(counts: CheckpointCounts): string {
+  const parts = [
+    `${counts.evaluated} ok`,
+    counts.ambiguous > 0 ? `${counts.ambiguous} amb` : null,
+    (counts.subject_absent ?? 0) > 0 ? `${counts.subject_absent} abs` : null,
+    (counts.no_face ?? 0) > 0 ? `${counts.no_face} no-face` : null,
+    counts.failed > 0 ? `${counts.failed} fail` : null,
+  ].filter(Boolean);
+  return parts.join(' · ');
+}
+
+// Highest median per prompt category, for the ▲ in the category table. The
+// category table is laid out one row per checkpoint, one column per tag (the
+// other orientation cannot fit the panel rail), so the highlight is per column.
+export function categoryBestMedian(
+  steps: CheckpointStepEntry[],
+  categories: string[],
+  model: ScoreModel,
+  source: ScoreSource,
+): Record<string, number> {
+  const best: Record<string, number> = {};
+  for (const category of categories) {
+    let top = -Infinity;
+    for (const step of steps) {
+      const median = step.by_category?.[category]?.[model]?.[source]?.median;
+      if (median != null && median > top) top = median;
+    }
+    best[category] = top;
+  }
+  return best;
+}
+
+export function modelLabel(model: string): string {
+  return model === 'arcface' ? 'ArcFace' : model === 'sface' ? 'SFace' : model;
+}
+
+// The line the checkpoint section leads with, so a finished run ends on an
+// answer instead of a wall of statistics. Wording rules unchanged: "highest
+// median", never "best checkpoint"; a difference is only called real when the
+// paired bootstrap CI excludes 0.
+export function checkpointHeadline(report: CheckpointReport, model: ScoreModel, source: ScoreSource): string | null {
+  const scored = report.steps.filter(step => step.stats?.[model]?.[source]?.median != null);
+  if (scored.length === 0) return null;
+  const medianOf = (step: CheckpointStepEntry) => step.stats[model][source]!.median as number;
+  let peak = scored[0];
+  for (const step of scored) if (medianOf(step) > medianOf(peak)) peak = step;
+  const latest = scored[scored.length - 1];
+  const loo = report.refsets?.[source]?.loo?.[model] ?? null;
+  const peakText = `Highest ${modelLabel(model)} median at ${peak.label} — ${medianOf(peak).toFixed(3)}${
+    loo != null ? ` against a ${loo.toFixed(3)} reference band` : ''
+  }`;
+  if (peak === latest) return `${peakText} (the latest checkpoint).`;
+  const comparison = pairInOrientation(report, stepValue(peak), stepValue(latest))?.models?.[`${model}:${source}`] ?? null;
+  const verdict = comparison
+    ? comparison.verdict === 'none'
+      ? 'no trustworthy difference between them — treat them as tied'
+      : comparison.verdict === 'insufficient'
+        ? 'too few comparable pairs to compare them'
+        : comparison.verdict === 'higher'
+          ? 'a real difference in favour of the latest checkpoint (95% CI excludes 0)'
+          : 'a real difference in favour of the peak checkpoint (95% CI excludes 0)'
+    : 'not comparable directly';
+  return `${peakText}; the latest ${latest.label} scores ${medianOf(latest).toFixed(3)} — ${verdict}.`;
+}
+
 export function fmtScore(value: number | null | undefined): string {
   return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(3) : '–';
 }

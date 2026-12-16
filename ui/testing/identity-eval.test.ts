@@ -11,6 +11,7 @@ import {
   identityStepPrompt,
   LEAKAGE_RESEMBLES_MARGIN,
   mergeSelection,
+  nextStepHint,
   normalizeRefPath,
   overlayInfo,
   promptLabel,
@@ -518,4 +519,32 @@ test('prompt numbers are 1-based for display, raw index stays 0-based', () => {
   assert.equal(promptLabel(null), 'prompt ?');
   // parsing a filename keeps the raw index the label came from
   assert.equal(identityStepPrompt('123__000001000_04_seed-42_steps-20.jpg').promptIdx, 4);
+});
+
+test('nextStepHint walks a first run in the right order', () => {
+  const base = {
+    running: false,
+    refsLoading: false,
+    hasRefs: true,
+    trainingRefs: 12,
+    scoredSamples: 240,
+    unpickedMulti: 0,
+    absentMarks: 3,
+    hasReport: true,
+  };
+  // a running worker outranks everything, and offers no action
+  assert.equal(nextStepHint({ ...base, running: true, trainingRefs: 0 }).action, null);
+  // discovery is not "no references"
+  assert.match(nextStepHint({ ...base, refsLoading: true, hasRefs: false, trainingRefs: 0 }).text, /Discovering/);
+  assert.equal(nextStepHint({ ...base, hasRefs: false, trainingRefs: 0 }).action, 'refs');
+  assert.equal(nextStepHint({ ...base, scoredSamples: 0 }).action, 'run');
+  // the two decisions only the user can make come before reading numbers
+  const picks = nextStepHint({ ...base, unpickedMulti: 2, absentMarks: 0 });
+  assert.equal(picks.action, 'picks');
+  assert.match(picks.text, /2 multi-person samples/);
+  assert.equal(nextStepHint({ ...base, unpickedMulti: 1 }).text.includes('1 multi-person sample still needs'), true);
+  assert.equal(nextStepHint({ ...base, absentMarks: 0 }).action, 'absent');
+  assert.equal(nextStepHint({ ...base, hasReport: false }).action, 'report');
+  // everything done -> point at the readout, no button
+  assert.equal(nextStepHint(base).action, null);
 });
