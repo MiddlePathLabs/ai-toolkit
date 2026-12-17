@@ -9,6 +9,7 @@ import time
 import pytest
 import torch
 
+from toolkit.config_modules import ModelConfig
 from toolkit.companion import (
     CompanionConfig,
     build_companion_config,
@@ -36,7 +37,8 @@ def _job_config(tmp_path):
                 "save": {"save_every": 250, "push_to_hub": True},
                 "train": {"steps": 2000, "batch_size": 1},
                 "sample": {"sample_every": 250, "prompts": ["a"]},
-                "model": {"name_or_path": "x", "compile": True, "block_compile": True},
+                "model": {"name_or_path": "x", "compile": True, "block_compile": True,
+                          "block_compile_with_checkpointing": True},
                 "logging": {"use_wandb": True},
             }],
         },
@@ -86,6 +88,8 @@ def test_build_companion_config_helper_previews(tmp_path):
     assert p["train"]["skip_first_sample"] is True
     assert p["train"]["disable_sampling"] is False       # renders: keeps the prompt cache
     assert p["model"]["compile"] is False and p["model"]["block_compile"] is False
+    # ModelConfig rejects the checkpointing key without the other two
+    ModelConfig(**p["model"])
     assert p["logging"]["use_wandb"] is False
     # the network, datasets and sample prompts are shared verbatim
     assert p["network"] == raw["config"]["process"][0]["network"]

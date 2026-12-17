@@ -248,6 +248,8 @@ def build_companion_config(raw_job_config: dict, cfg: CompanionConfig, lead_save
     if isinstance(model, dict):
         model["compile"] = False
         model["block_compile"] = False
+        # rejected by ModelConfig unless both keys above are on
+        model["block_compile_with_checkpointing"] = False
 
     logging_cfg = proc.get("logging")
     if isinstance(logging_cfg, dict):
