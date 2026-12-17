@@ -1108,6 +1108,35 @@
       "evidence": []
     },
     {
+      "path": "train.dop_trigger_map",
+      "group": "preservation",
+      "owner": "toolkit.config_modules:TrainConfig",
+      "attr": "dop_trigger_map",
+      "type": "object",
+      "default": {},
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Maps each trigger to its own class for the DOP pass, e.g. ohwx: woman, vxyz: man. Triggers missing from the map use diff_output_preservation_class. Can be set per dataset too.",
+      "when": "One LoRA trains several triggers with different classes. More than one class needs cache_text_embeddings when the text encoder is unloaded.",
+      "requires": [
+        "train.diff_output_preservation"
+      ],
+      "conflicts": [
+        {
+          "note": "identity_isolation with subjects: it already maps each trigger to its class_name"
+        }
+      ],
+      "status": "experimental",
+      "evidence": [
+        {
+          "kind": "test",
+          "ref": "testing/test_dop_trigger_map.py"
+        }
+      ]
+    },
+    {
       "path": "train.blank_prompt_preservation",
       "group": "preservation",
       "owner": "toolkit.config_modules:TrainConfig",

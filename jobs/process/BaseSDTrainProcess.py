@@ -359,6 +359,11 @@ class BaseSDTrainProcess(BaseTrainProcess):
             for raw_dataset in raw_datasets:
                 raw_dataset['diff_output_preservation'] = True
                 raw_dataset['diff_output_preservation_class'] = self.train_config.diff_output_preservation_class
+                # a dataset may carry its own trigger -> class map; otherwise it
+                # gets the train level one so multi trigger captions are built the
+                # same way the trainer builds them live (toolkit.dop_triggers)
+                if not raw_dataset.get('dop_trigger_map'):
+                    raw_dataset['dop_trigger_map'] = dict(self.train_config.dop_trigger_map)
         
         if raw_datasets is not None and len(raw_datasets) > 0:
             for raw_dataset in raw_datasets:

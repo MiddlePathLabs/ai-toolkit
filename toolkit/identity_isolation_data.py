@@ -255,6 +255,14 @@ def configure_isolation(process_config, *, prepare=True):
         return source_variants[key]
 
     resolved = config.as_dict()
+    if config.subjects and train.get("dop_trigger_map"):
+        # isolation already maps each subject trigger to its class_name; a second
+        # trigger -> class map would be ignored, so say so instead of training
+        # with the map silently inert
+        raise ValueError(
+            "train.dop_trigger_map conflicts with identity_isolation, which maps every "
+            "subject trigger to its class_name; remove train.dop_trigger_map"
+        )
     for index, subject in enumerate(config.subjects):
         folder = _path(subject["folder_path"])
         for dataset in datasets:
@@ -277,6 +285,11 @@ def configure_isolation(process_config, *, prepare=True):
             ):
                 raise ValueError(
                     f"Dataset diff_output_preservation_class conflicts with identity_isolation class_name for {folder}"
+                )
+            if dataset.get("dop_trigger_map"):
+                raise ValueError(
+                    f"Dataset dop_trigger_map conflicts with identity_isolation subject classes for {folder}; "
+                    "identity_isolation maps each subject trigger to its class_name, remove dop_trigger_map"
                 )
             if config.composites:
                 conflicts = [key for key in _AUXILIARIES if dataset.get(key)]

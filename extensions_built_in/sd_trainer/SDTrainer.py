@@ -3,7 +3,7 @@ import json
 import os
 import random
 from collections import OrderedDict
-from typing import Union, Literal, List, Optional
+from typing import Union, Literal, List, Optional, Dict
 
 import numpy as np
 from diffusers import T2IAdapter, AutoencoderTiny, ControlNetModel
@@ -49,6 +49,7 @@ from toolkit.h3_dopsd import (
     unweighted_errors,
 )
 from toolkit.prompt_utils import PromptEmbeds, concat_prompt_embeds
+from toolkit.dop_triggers import dop_caption, dop_classes
 from extensions_built_in.sd_trainer.metric_buffer import MetricBuffer
 from toolkit.reference_adapter import ReferenceAdapter
 from toolkit.stable_diffusion_model import StableDiffusion, BlankNetwork
@@ -674,8 +675,9 @@ class SDTrainer(BaseSDTrainProcess):
         self.cached_trigger_embeds: Optional[PromptEmbeds] = None
         self.diff_output_preservation_embeds: Optional[PromptEmbeds] = None
         # fallback class-only embeds for when the text encoder is unloaded and
-        # per item DOP embeds were not cached to disk
-        self.cached_dop_class_embeds: Optional[PromptEmbeds] = None
+        # per item DOP embeds were not cached to disk. Keyed by class: a
+        # dop_trigger_map can ask for one class per subject
+        self.cached_dop_class_embeds: Optional[Dict[str, PromptEmbeds]] = None
         
         self.dfe: Optional[DiffusionFeatureExtractor] = None
         self.unconditional_embeds = None
@@ -686,8 +688,16 @@ class SDTrainer(BaseSDTrainProcess):
             has_dataset_trigger = any(
                 dataset.trigger_word is not None for dataset in self.dataset_configs
             )
-            if self.trigger_word is None and not has_dataset_trigger:
-                raise ValueError("diff_output_preservation requires a trigger_word to be set")
+            # a trigger -> class map names the triggers itself, so it stands in
+            # for trigger_word (multi trigger / Multi Concept jobs)
+            has_trigger_map = bool(self.train_config.dop_trigger_map) or any(
+                getattr(dataset, 'dop_trigger_map', None) for dataset in self.dataset_configs
+            )
+            if self.trigger_word is None and not has_dataset_trigger and not has_trigger_map:
+                raise ValueError(
+                    "diff_output_preservation requires a trigger_word to be set, "
+                    "or a dop_trigger_map naming the triggers"
+                )
             if self.network_config is None:
                 raise ValueError("diff_output_preservation requires a network to be set")
             if self.train_config.train_text_encoder:
@@ -3208,12 +3218,6 @@ class SDTrainer(BaseSDTrainProcess):
                     self._static_embed_cache_path('trigger', self.trigger_word)
                     if self.trigger_word is not None else None
                 )
-                dop_path = (
-                    self._static_embed_cache_path(
-                        'dop_class', self.train_config.diff_output_preservation_class
-                    )
-                    if self.train_config.diff_output_preservation else None
-                )
                 self.cached_blank_embeds = self._load_static_embed(blank_path)
                 if self.cached_blank_embeds is None:
                     self.cached_blank_embeds = self.encode_static_prompt("")
@@ -3224,11 +3228,20 @@ class SDTrainer(BaseSDTrainProcess):
                         self.cached_trigger_embeds = self.encode_static_prompt(self.trigger_word)
                         self._save_static_embed(trigger_path, self.cached_trigger_embeds)
                 if self.train_config.diff_output_preservation and self.isolation_config is None:
-                    self.cached_dop_class_embeds = self._load_static_embed(dop_path)
-                    if self.cached_dop_class_embeds is None:
-                        self.cached_dop_class_embeds = self.encode_static_prompt(self.train_config.diff_output_preservation_class)
-                        self._save_static_embed(dop_path, self.cached_dop_class_embeds)
-                    self.diff_output_preservation_embeds = self.cached_dop_class_embeds
+                    # one static embed per class the job can condition on
+                    classes = self._static_dop_classes()
+                    self.cached_dop_class_embeds = {}
+                    for class_name in classes:
+                        dop_path = self._static_embed_cache_path('dop_class', class_name)
+                        class_embeds = self._load_static_embed(dop_path)
+                        if class_embeds is None:
+                            class_embeds = self.encode_static_prompt(class_name)
+                            self._save_static_embed(dop_path, class_embeds)
+                        self.cached_dop_class_embeds[class_name] = class_embeds
+                    if len(self.cached_dop_class_embeds) == 1:
+                        self.diff_output_preservation_embeds = next(
+                            iter(self.cached_dop_class_embeds.values())
+                        )
                 
                 self.cache_sample_prompts()
                 
@@ -5144,14 +5157,55 @@ class SDTrainer(BaseSDTrainProcess):
                 self.network.is_active = was_network_active
         return prior_pred
 
+    def _dop_trigger_map(self, item=None) -> dict:
+        # a dataset may override the train level map (a Multi Concept job trains
+        # different subjects in different datasets)
+        dataset_config = getattr(item, 'dataset_config', None)
+        dataset_map = getattr(dataset_config, 'dop_trigger_map', None)
+        if dataset_map:
+            return dataset_map
+        return self.train_config.dop_trigger_map
+
+    def _static_dop_classes(self) -> List[str]:
+        """Classes that need a static embed, over every dataset's own map.
+
+        A dataset without cached text embeddings gets one class embed for the
+        whole batch, so a job with such a dataset can only use a single class.
+        """
+        classes = dop_classes(
+            self.train_config.diff_output_preservation_class,
+            [
+                (
+                    dataset.trigger_word if dataset.trigger_word is not None else self.trigger_word,
+                    dataset.dop_trigger_map or self.train_config.dop_trigger_map,
+                )
+                for dataset in self.dataset_configs
+            ] or [(self.trigger_word, self.train_config.dop_trigger_map)],
+        )
+        uncached = not self.is_caching_text_embeddings or any(
+            not dataset.cache_text_embeddings for dataset in self.dataset_configs
+        )
+        if len(classes) > 1 and uncached:
+            raise ValueError(
+                "This job uses more than one preservation class "
+                f"({', '.join(repr(name) for name in classes)}), which needs one DOP "
+                "embedding per batch item. Set cache_text_embeddings: true so they are "
+                "cached per item, or use a single class: map every trigger, including "
+                "each trigger_word, to the same class in every dataset."
+            )
+        return classes
+
     def _preservation_prompts(self, prompts, file_items):
         isolation = getattr(self, "isolation_config", None)
         if isolation is not None and isolation.subjects:
             return [isolation.preservation_caption(prompt) for prompt in prompts]
+        class_name = self.train_config.diff_output_preservation_class
         result = []
         for prompt, item in zip(prompts, file_items):
             trigger = item.trigger_word if item.trigger_word is not None else self.trigger_word
-            result.append(prompt.replace(trigger, self.train_config.diff_output_preservation_class) if trigger is not None else prompt)
+            # swaps every mapped trigger for its class in one pass, then falls
+            # back to the dataset/global trigger word for anything unmapped
+            result.append(dop_caption(prompt, trigger, class_name, self._dop_trigger_map(item)))
         return result
 
     def _cached_preservation_embeds(self, batch, dtype):
@@ -5159,7 +5213,20 @@ class SDTrainer(BaseSDTrainProcess):
         if cached is None:
             if getattr(self, "isolation_config", None) is not None:
                 raise ValueError("identity_isolation requires per-item dop_prompt_embeds; rebuild the text embedding cache")
-            return self.cached_dop_class_embeds
+            by_class = self.cached_dop_class_embeds
+            if not isinstance(by_class, dict):
+                return by_class
+            if not by_class:
+                raise ValueError("diff_output_preservation has no cached class conditioning; rebuild the text embedding cache")
+            if len(by_class) == 1:
+                return next(iter(by_class.values()))
+            # one class per item is only expressible as per-item embeds
+            raise ValueError(
+                "dop_trigger_map maps captions to more than one preservation class, so "
+                "every batch item needs its own preservation embedding. Set "
+                "cache_text_embeddings: true so the per-item DOP embeddings are built, "
+                "or keep a single class for the whole job."
+            )
         if getattr(self, "isolation_config", None) is not None:
             values = cached.text_embeds
             if isinstance(values, (tuple, list)):

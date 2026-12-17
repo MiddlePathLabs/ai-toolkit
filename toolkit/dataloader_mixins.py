@@ -28,6 +28,7 @@ from toolkit.caption_grounding import caption_with_boxes
 from toolkit.config_modules import ControlTypes
 from toolkit.control_generator import ControlGenerator
 from toolkit.dto import DTO, DISK_PREFIX
+from toolkit.dop_triggers import dop_caption
 from toolkit.lazy_file_list import LazyFileList, PathTable, add_control_path_to_file_item
 from toolkit.mask_checks import find_mask
 from toolkit.metadata import get_meta_for_safetensors
@@ -878,9 +879,17 @@ class CaptionProcessingDTOMixin:
             isolation = getattr(self.dataset_config, "identity_isolation", None)
             if isolation is not None and isolation.subjects:
                 self.caption_dop = isolation.preservation_caption(self.caption)
-            elif self.trigger_word is not None:
-                self.caption_dop = self.caption.replace(
-                    self.trigger_word, self.dataset_config.diff_output_preservation_class
+            elif self.trigger_word is not None or getattr(
+                self.dataset_config, 'dop_trigger_map', None
+            ):
+                # dop_caption swaps every mapped trigger for its class and falls
+                # back to the dataset trigger word for anything unmapped, so a
+                # caption naming several subjects keeps all of their classes
+                self.caption_dop = dop_caption(
+                    self.caption,
+                    self.trigger_word,
+                    self.dataset_config.diff_output_preservation_class,
+                    getattr(self.dataset_config, 'dop_trigger_map', None),
                 )
         if getattr(self, 'dopsd_self_ref', False) or getattr(self, 'dopsd_other_ref', False):
             # trigger word -> the reference token, or the token prepended
@@ -3457,11 +3466,12 @@ class TextEmbeddingFileItemDTOMixin:
         isolation = getattr(self.dataset_config, "identity_isolation", None)
         if isolation is not None and isolation.subjects:
             return isolation.preservation_caption(dropout_caption)
-        if self.trigger_word is not None:
-            return dropout_caption.replace(
-                self.trigger_word, self.dataset_config.diff_output_preservation_class
-            )
-        return dropout_caption
+        return dop_caption(
+            dropout_caption,
+            self.trigger_word,
+            self.dataset_config.diff_output_preservation_class,
+            getattr(self.dataset_config, 'dop_trigger_map', None),
+        )
 
     def get_dop_blank_text_embedding_path(self: 'FileItemDTO', recalculate=False):
         if self._dop_blank_text_embedding_path is not None and not recalculate:

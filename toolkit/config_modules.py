@@ -7,6 +7,7 @@ import torch
 import torchaudio
 
 from toolkit.audio.album_artwork import add_album_artwork
+from toolkit.dop_triggers import normalize_trigger_map
 from toolkit.prompt_utils import PromptEmbeds
 from torchao.quantization.quant_primitives import _DTYPE_TO_BIT_WIDTH
 
@@ -770,6 +771,12 @@ class TrainConfig:
         self.diff_output_preservation_multiplier = kwargs.get('diff_output_preservation_multiplier', 1.0)
         # If the trigger word is in the prompt, we will use this class name to replace it eg. "sks woman" -> "woman"
         self.diff_output_preservation_class = kwargs.get('diff_output_preservation_class', '')
+        # optional trigger -> class map for jobs that train several triggers at
+        # once. DOP swaps every mapped trigger in a caption for its class, so
+        # each subject is preserved against its own class. See toolkit.dop_triggers
+        self.dop_trigger_map: Dict[str, str] = normalize_trigger_map(
+            kwargs.get('dop_trigger_map', None), where='train.dop_trigger_map'
+        )
         
         # blank prompt preservation will preserve the model's knowledge of a blank prompt
         self.blank_prompt_preservation = kwargs.get('blank_prompt_preservation', False)
@@ -2047,6 +2054,11 @@ class DatasetConfig:
         # the dataset trigger word is replaced with the class in the caption for DOP embeddings
         self.diff_output_preservation: bool = kwargs.get('diff_output_preservation', False)
         self.diff_output_preservation_class: str = kwargs.get('diff_output_preservation_class', '')
+        # per dataset override of train.dop_trigger_map; the train level map is
+        # copied in when a dataset does not set one (BaseSDTrainProcess)
+        self.dop_trigger_map: Dict[str, str] = normalize_trigger_map(
+            kwargs.get('dop_trigger_map', None), where='datasets[].dop_trigger_map'
+        )
         random_triggers = kwargs.get('random_triggers', [])
         # if they are a string, load them from a file
         if isinstance(random_triggers, str) and os.path.exists(random_triggers):
