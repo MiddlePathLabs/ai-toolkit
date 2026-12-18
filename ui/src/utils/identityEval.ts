@@ -27,7 +27,12 @@ export interface IdentityFace {
   scores: IdentityFaceScores;
   // Single nearest reference per model per source (results v3+; absent in
   // older documents -- the Phase 2e inspection view then hides the crop)
-  closest_ref?: Record<string, Partial<Record<IdentitySource | 'combined', { key: string | null; face_index: number | null; sim: number }>>>;
+  // subjects mode adds ``subject``: which subject that nearest reference is
+  closest_ref?: Record<string, Partial<Record<IdentitySource | 'combined', { key: string | null; face_index: number | null; sim: number; subject?: number | null }>>>;
+  // multi-subject assignment (v5 raw + per-subject views keep these)
+  subject?: number | null;
+  subject_status?: string;
+  subject_margin?: number | null;
 }
 
 export interface IdentityVideoInfo {
@@ -63,6 +68,9 @@ export interface IdentitySampleResult {
   media?: 'video';
   still_path?: string | null;
   video?: IdentityVideoInfo;
+  // subjects mode: the clip's subject (strict majority of the frames assigned
+  // to one subject); absent in legacy documents
+  subject?: number | null;
   // Phase 2e pick-resolution markers (client-side copies only; the worker
   // never writes them)
   picked_subject?: boolean;
@@ -90,6 +98,163 @@ export interface IdentityResults {
   refsets: Partial<Record<IdentitySource | 'combined', IdentityRefset | null>>;
   samples: IdentitySampleResult[];
   warnings?: string[];
+  // subjects mode (v5 raw) or a per-subject view (subject_view set)
+  subjects_mode?: boolean;
+  subjects?: IdentitySubjectInfo[];
+  subject_view?: number;
+}
+
+// -------------------------------------------------- multi-subject (v5) mirror
+//
+// Raw v5 shapes, read only by subjectView below -- every other consumer uses
+// the legacy v4 shape, which is what subjectView produces. Mirrors
+// toolkit/identity_eval/subjects.py: subject_view; keep the two in lockstep
+// (ui/testing/identity-subjects.test.ts pins the behavior).
+
+// scores[model][source][subject_id]
+export type IdentityFaceScoresV5 = Record<string, Partial<Record<IdentitySource | 'combined', Record<string, IdentityModelScores>>>>;
+
+export interface IdentityFaceV5 extends Omit<IdentityFace, 'scores'> {
+  scores: IdentityFaceScoresV5;
+  subject?: number | null;
+  subject_status?: string;
+  subject_margin?: number | null;
+}
+
+export interface IdentitySampleResultV5 extends Omit<IdentitySampleResult, 'faces' | 'primary'> {
+  faces: IdentityFaceV5[];
+  primary?: unknown;
+  picked_subject?: boolean;
+  subject_face_index?: number;
+}
+
+export interface IdentityResultsV5 extends Omit<IdentityResults, 'samples' | 'refsets'> {
+  samples: IdentitySampleResultV5[];
+  refsets: Record<string, { subjects?: (IdentityRefset & { id: number })[] } | null>;
+}
+
+// Per-subject view of a v5 results document: the v4-shaped document for one
+// subject, so every existing consumer (summaries, sorting, overlays, report
+// helpers) works unchanged. Assignment acts as the default pick; a user pick
+// scoped to the subject (or unscoped on a face assigned to it) wins and is
+// left for resolveSamplePicks to apply. Samples with no face of the subject
+// and no pick drop out; failed/no-face samples pass through.
+export function subjectView(
+  results: IdentityResultsV5,
+  subjectId: number,
+  picks?: Record<string, IdentitySamplePick> | null,
+): IdentityResults {
+  const pickMap = picks ?? {};
+  const samples: IdentitySampleResult[] = [];
+  for (const sample of results.samples ?? []) {
+    const faces = sample.faces ?? [];
+    if (faces.length === 0) {
+      samples.push(sample as unknown as IdentitySampleResult);
+      continue;
+    }
+    const pick = pickMap[sample.filename];
+    let hasUserPick = false;
+    if (pick && !pick.subject_absent) {
+      const index = pick.face_index;
+      const scope = pick.subject ?? null;
+      if (Number.isInteger(index) && (index as number) >= 0 && (index as number) < faces.length) {
+        const face = faces[index as number];
+        if (scope === subjectId || (scope === null && (face.subject ?? null) === subjectId)) {
+          hasUserPick = true;
+        }
+      }
+    }
+    const viewFaces: IdentityFace[] = faces.map(face => ({
+      ...face,
+      scores: Object.fromEntries(
+        Object.entries(face.scores ?? {}).map(([model, perSource]) => [
+          model,
+          Object.fromEntries(
+            Object.entries(perSource ?? {}).map(([source, perSubject]) => [
+              source,
+              (perSubject?.[String(subjectId)] as IdentityModelScores | undefined) ?? { mean: null, max: null },
+            ]),
+          ),
+        ]),
+      ) as IdentityFaceScores,
+    }));
+    const assigned = faces
+      .map((face, i) => ({ face, i }))
+      .filter(({ face }) => (face.subject ?? null) === subjectId && (face.subject_status === 'assigned' || face.subject_status === 'collision'))
+      .map(({ i }) => i);
+    const out = { ...sample, faces: viewFaces } as unknown as IdentitySampleResult;
+    if (sample.media === 'video') {
+      // the runner already resolved the clip (majority subject, median
+      // primary, frame spread); a video belongs to this view only when the
+      // clip's subject is this one (or the user picked it), and only its
+      // per-frame scores are per subject here
+      const sampleSubject = sample.subject ?? null;
+      if (sampleSubject !== subjectId && !hasUserPick) continue;
+      if (sample.video) {
+        const frameScores = (frame: { scores?: unknown } | null | undefined) =>
+          Object.fromEntries(
+            Object.entries((frame?.scores ?? {}) as Record<string, Record<string, Record<string, IdentityModelScores>>>).map(
+              ([model, perSource]) => [
+                model,
+                Object.fromEntries(
+                  Object.entries(perSource ?? {}).map(([source, perSubject]) => [
+                    source,
+                    perSubject?.[String(subjectId)] ?? { mean: null, max: null },
+                  ]),
+                ),
+              ],
+            ),
+          ) as IdentityFaceScores;
+        out.video = {
+          ...sample.video,
+          frames: (sample.video.frames ?? []).map(frame => ({ ...frame, scores: frameScores(frame) })),
+          frame0: sample.video.frame0 ? frameScores({ scores: sample.video.frame0 }) : null,
+        };
+      }
+      if (!hasUserPick && faces.length > 1 && assigned.length === 1) {
+        out.picked_subject = true;
+        out.subject_face_index = assigned[0];
+      }
+      samples.push(out);
+      continue;
+    }
+    if (hasUserPick) {
+      samples.push(out);
+      continue;
+    }
+    if (assigned.length === 1) {
+      out.status = 'evaluated';
+      out.primary = viewFaces[assigned[0]].scores;
+      if (faces.length > 1) {
+        out.picked_subject = true;
+        out.subject_face_index = assigned[0];
+      }
+      samples.push(out);
+      continue;
+    }
+    if (assigned.length >= 2) {
+      out.status = 'ambiguous';
+      out.primary = null;
+      samples.push(out);
+      continue;
+    }
+    // no face of this subject and no pick: not part of this view
+  }
+  const refsets: IdentityResults['refsets'] = {};
+  for (const [source, entry] of Object.entries(results.refsets ?? {})) {
+    const match = entry?.subjects?.find(s => s.id === subjectId);
+    refsets[source as IdentitySource | 'combined'] = match
+      ? { n: match.n, hash: match.hash, skipped: match.skipped, loo: match.loo }
+      : null;
+  }
+  return {
+    ...results,
+    version: 4,
+    subjects_mode: false,
+    subject_view: subjectId,
+    samples,
+    refsets,
+  } as IdentityResults;
 }
 
 export interface IdentityRefImage {
@@ -118,14 +283,26 @@ export interface IdentitySamplePick {
   // trigger-adherence prompts). Mutually exclusive with a face pick: the
   // sanitizers drop face_index/twin_confirmed when this is true.
   subject_absent?: boolean;
+  // Multi-subject scope: which subject this pick/absent mark addresses.
+  // Absent means unscoped (legacy single-subject semantics).
+  subject?: number | null;
+}
+
+export interface IdentitySubjectInfo {
+  id: number;
+  name?: string | null;
+  anchor_count?: number;
+  partial?: boolean;
 }
 
 export interface IdentitySelection {
   version: number;
-  training_refs: Record<string, { excluded?: boolean; face_index?: number | null }>;
-  external_refs: Record<string, { excluded?: boolean; face_index?: number | null }>;
+  training_refs: Record<string, { excluded?: boolean; face_index?: number | null; face_subjects?: Record<string, number> }>;
+  external_refs: Record<string, { excluded?: boolean; face_index?: number | null; face_subjects?: Record<string, number> }>;
   // Phase 2e: keyed by generated-sample filename
   sample_picks?: Record<string, IdentitySamplePick>;
+  // Multi-subject mode: confirmed proposal + names (optional, additive)
+  subjects?: { confirmed?: boolean; subjects?: { id: number; name?: string | null }[] } | null;
 }
 
 export type IdentitySortMode = 'off' | 'arcface' | 'sface';
@@ -490,23 +667,49 @@ export function classifyFaceLevel(mean: number | null | undefined, loo: number |
 // The subject-face pick of a sample, when it resolves a subject: only
 // ambiguous (multi-face) samples honour a pick, and the index must point
 // at a real face. Returns null for everything else (mirrors valid_pick).
-export function samplePickFor(sample: IdentitySampleResult, picks: Record<string, IdentitySamplePick> | null | undefined): IdentitySamplePick | null {
+// With subjectId (subjects mode), a pick scoped to a different subject never
+// applies, and neither does an unscoped pick whose face is assigned to a
+// different subject.
+export function samplePickFor(
+  sample: IdentitySampleResult,
+  picks: Record<string, IdentitySamplePick> | null | undefined,
+  subjectId?: number | null,
+): IdentitySamplePick | null {
   if (sample.status !== 'ambiguous' || !picks) return null;
   const pick = picks[sample.filename];
   if (!pick) return null;
   const index = pick.face_index;
   if (!Number.isInteger(index) || (index as number) < 0 || (index as number) >= sample.faces.length) return null;
+  if (subjectId != null) {
+    const scope = pick.subject ?? null;
+    if (scope !== null && scope !== subjectId) return null;
+    if (scope === null) {
+      const faceSubject = sample.faces[index as number].subject ?? null;
+      if (faceSubject !== null && faceSubject !== subjectId) return null;
+    }
+  }
   return pick;
 }
 
 // The pick of a sample you marked "subject not in this picture": applies to
 // any face-bearing sample (single- or multi-face), never to failed ones.
-// Returns null for everything else (mirrors Python absent_pick).
-export function absentPickFor(sample: IdentitySampleResult, picks: Record<string, IdentitySamplePick> | null | undefined): IdentitySamplePick | null {
+// Returns null for everything else (mirrors Python absent_pick). With
+// subjectId, a mark scoped to a different subject does not apply; an
+// unscoped mark applies to every subject view.
+export function absentPickFor(
+  sample: IdentitySampleResult,
+  picks: Record<string, IdentitySamplePick> | null | undefined,
+  subjectId?: number | null,
+): IdentitySamplePick | null {
   if (!picks || sample.faces.length === 0) return null;
   if (sample.status !== 'evaluated' && sample.status !== 'ambiguous') return null;
   const pick = picks[sample.filename];
-  return pick?.subject_absent === true ? pick : null;
+  if (pick?.subject_absent !== true) return null;
+  if (subjectId != null) {
+    const scope = pick.subject ?? null;
+    if (scope !== null && scope !== subjectId) return null;
+  }
+  return pick;
 }
 
 // Apply subject-face picks and subject-absent marks: a picked ambiguous
@@ -515,15 +718,17 @@ export function absentPickFor(sample: IdentitySampleResult, picks: Record<string
 // sample becomes 'subject_absent' with no primary, so it leaves the likeness
 // summaries and ranks entirely. Pure/immutable -- mirrors the Python
 // resolve_picks used by the checkpoint report so both sides agree.
+// subjectId scopes which picks apply (subjects mode).
 export function resolveSamplePicks(
   samples: IdentitySampleResult[],
   picks: Record<string, IdentitySamplePick> | null | undefined,
+  subjectId?: number | null,
 ): IdentitySampleResult[] {
   return samples.map(sample => {
-    if (absentPickFor(sample, picks)) {
+    if (absentPickFor(sample, picks, subjectId)) {
       return { ...sample, status: 'subject_absent', primary: null, picked_subject: undefined, subject_face_index: undefined, subject_absent: true };
     }
-    const pick = samplePickFor(sample, picks);
+    const pick = samplePickFor(sample, picks, subjectId);
     if (!pick) return sample;
     const index = pick.face_index as number;
     return {

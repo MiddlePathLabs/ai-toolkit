@@ -159,7 +159,8 @@ All under `output/<job>/identity_eval/` (never `samples/`, never Prisma):
 
 ```
 refs.json          discovery output (per-image face status, models)
-selection.json     user exclusions + face picks
+subjects.json      multi-subject proposal (per-face assignment, thresholds)
+selection.json     user exclusions + face picks + subject confirmation
 external_refs/     user-added reference images (sha256-named)
 emb_cache/         per-image cache: key = image sha + detector sig
                    (weights hash + det size + order version); each face keeps
@@ -170,6 +171,7 @@ progress.json      live progress for the status route
 run_state.json     pid + start time of the active worker (route-managed)
 run.log            worker stdout/stderr for debugging
 checkpoint_report.json   Phase 2b: per-checkpoint stats + paired comparisons
+checkpoint_report.subject<N>.json   multi-subject: per-subject report
 prompt_categories.json   Phase 2b: user prompt-index category tags (per job)
 ```
 
@@ -398,20 +400,99 @@ leakage block version 2. Both TS mirrors (`resolveSamplePicks`,
 Python originals (`leakage.absent_pick`, `resolve_picks`, the adherence
 block) are test-pinned to stay in lockstep.
 
+## Multi-subject datasets
+
+One dataset can hold several subjects (solo-A images, solo-B images, images
+with both, images with strangers). Multi-subject mode partitions references
+per subject and scores every face against every subject. It is opt-in:
+single-subject jobs keep the v4 behavior byte-identical until the user
+confirms a proposal.
+
+- **Proposal** (`toolkit/identity_eval/subjects.py`, written to
+  `subjects.json` by every refs discovery, best-effort): single-face images
+  anchor per-model clustering (Otsu threshold on pairwise cosines,
+  average-linkage agglomerative — single-linkage chains through one bridge
+  pair, see the Phase 0 spike in `identity_eval_multi_subject_plan.md`).
+  Every other face joins its best-matching subject; below-threshold faces,
+  cross-model disagreements and same-image same-subject collisions go to a
+  review queue. Subject ids stay stable across re-runs via anchor-overlap
+  matching against the previous proposal. Models are never averaged. The
+  clustering maintains its cross-cluster similarities incrementally, so a
+  few hundred solo reference photos cost well under a second per model
+  (re-averaging every pair on every merge was cubic).
+- **Confirmation** (`selection.json`, version stays 1 — a bump would wipe
+  selections): the panel's Subjects section shows the proposal; confirming
+  writes `subjects: {confirmed: true, subjects: [{id, name}]}` and activates
+  subjects mode. Corrections are per-face `face_subjects` maps on the
+  ref entries (they win over the proposal at refset-build time, no re-run of
+  discovery needed); only ids the proposal or the confirmation knows about
+  are accepted, so no assignment can invent a subject no view can select.
+  Unassigned faces stay out of the refsets. The section only appears for two
+  or more proposed subjects: confirming one subject would just drop the
+  unassigned faces from the reference set.
+- **Scoring** (results v5, only in subjects mode): refsets are per subject
+  per source with their own LOO bands; every sample face is scored against
+  every subject (`scores[model][source][subject_id]`) and assigned by
+  cross-model vote against the proposal thresholds. Two faces assigned to
+  the same subject raise a duplication flag. `primary` keeps the legacy
+  shape, taken from the assigned subject. `closest_ref` keeps the legacy
+  nesting (`model -> source -> reference`) and adds which subject that
+  reference belongs to. Refset `skipped` counts move to the source entry:
+  exclusions, undetectable images and unassigned faces are not one subject's
+  facts, so each subject's own `skipped` only reports its embedding
+  failures.
+- **Post-processing per subject**: `subjects.subject_view(results, id,
+  picks)` transforms v5 results into the v4-shaped document for one subject
+  (assignment acts as the default pick; user picks scoped via
+  `sample_picks[].subject` override; unscoped picks apply unless the face
+  belongs to another subject; unscoped absent marks apply to every view).
+  A video keeps what the runner derived from the whole clip: the sample
+  belongs to the view only when the clip's majority subject is that subject
+  (or you picked it), `primary` stays the median over the frames assigned to
+  it, `frame_spread` is untouched, and only the per-frame scores and
+  `frame0` are cut down to the subject.
+  Checkpoint reports, drift and leakage run unchanged on the view — a
+  different subject's face carries its cross-subject scores, so the
+  confusion signal rides the existing leakage levels. The compare worker
+  takes `--subject N` and writes `checkpoint_report.subject<N>.json`, and
+  refuses to build a pooled report from a v5 document (there are no pooled
+  numbers to report). The compare and status routes take `?subject=N` and
+  resolve it the same way: the requested id when it is a known subject, else
+  the first confirmed one (then the first the results declare), so a v5
+  document is never served to the v4-shaped consumers. The status route
+  serves the view via the TS mirror `subjectView` in
+  `ui/src/utils/identityEval.ts`.
+- **UI**: the panel's Subjects section confirms the proposal (names +
+  review-queue assignments) and then switches the whole panel between
+  confirmed subjects. The review queue stays available after confirmation
+  (assignments saved there win at refset-build time) and drops a face from
+  the queue once it is saved. Minimal first version; layout polish pending
+  feedback.
+
+Validation: Phase 0 spike on `datasets/test` (56 images, 82 faces) separated
+both subjects with 100% anchor purity on both models, 68/68 assignments
+correct against caption-derived ground truth, 8/9 strangers rejected (the
+9th was a user-confirmed lookalike, caught by the collision rule), 73/73
+cross-model agreement. See `identity_eval_multi_subject_plan.md`.
+
 ## Code map
 
 - `toolkit/identity_eval/` — `detector.py` (SCRFD/YuNet), `arcface.py`,
   `sface.py` (incl. the SCRFD→YuNet landmark row conversion; landmark order
   verified by a real-model test), `scoring.py` (mean/max/LOO + filename
   parsing), `cache.py`, `refs.py` (discovery + selection incl. Phase 2e
-  `sample_picks`), `device.py` (policy), `models.py` (discovery/status),
+  `sample_picks` and multi-subject `face_subjects`/`subjects`), `subjects.py`
+  (proposal engine + `subject_view` + vote resolution), `device.py` (policy),
+  `models.py` (discovery/status),
   `runner.py` (orchestration; refset membership + per-face `closest_ref`
-  since results v3; video samples since v4), `video.py` (frame targets,
+  since results v3; video samples since v4; per-subject refsets/scoring since
+  v5), `video.py` (frame targets,
   sequential decode, stills), `checkpoint_compare.py` (Phase 2b report builder +
-  convergence heuristic + pick resolution), `drift.py` (Phase 2d signals +
+  convergence heuristic + pick resolution, `subject_id` scope), `drift.py` (Phase 2d signals +
   pose estimate + generic bootstrap), `leakage.py` (Phase 2e levels, rates,
-  flagged faces).
-- `ui_scripts/identity_eval.py` — CLI worker (`--command refs|run|compare`).
+  flagged faces, scoped picks).
+- `ui_scripts/identity_eval.py` — CLI worker (`--command refs|run|compare`,
+  `compare --subject N` for per-subject reports).
 - `ui/src/app/api/identity-eval/` — `refs` (GET/POST), `run`, `status`,
   `cancel`, `clear`, `compare` (GET report / POST category tags) routes;
   shared helpers in `ui/src/server/identityEval.ts`.

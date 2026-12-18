@@ -71,12 +71,16 @@ def classify_level(mean: Optional[float], loo: Optional[float]) -> Optional[str]
     return None
 
 
-def valid_pick(sample: dict, picks: Optional[dict]) -> Optional[dict]:
+def valid_pick(sample: dict, picks: Optional[dict], subject_id: Optional[int] = None) -> Optional[dict]:
     """The sample's pick entry when it resolves a subject face, else None.
 
     Only multi-face ("ambiguous") samples need -- and honour -- a pick; the
     face index must point at a scored face. Everything else (no entry, null
     index, out-of-range index, non-ambiguous sample) resolves to None.
+
+    With ``subject_id`` (subjects mode), a pick scoped to a different subject
+    never applies, and an unscoped pick whose face is assigned to a different
+    subject never applies either.
     """
     if sample.get('status') != STATUS_AMBIGUOUS:
         return None
@@ -87,21 +91,34 @@ def valid_pick(sample: dict, picks: Optional[dict]) -> Optional[dict]:
     faces = sample.get('faces') or []
     if not isinstance(index, int) or isinstance(index, bool) or not (0 <= index < len(faces)):
         return None
+    if subject_id is not None:
+        scope = pick.get('subject')
+        if scope is not None and scope != subject_id:
+            return None
+        if scope is None:
+            face_subject = (faces[index] or {}).get('subject')
+            if face_subject is not None and face_subject != subject_id:
+                return None
     return pick
 
 
-def absent_pick(sample: dict, picks: Optional[dict]) -> Optional[dict]:
+def absent_pick(sample: dict, picks: Optional[dict], subject_id: Optional[int] = None) -> Optional[dict]:
     """The sample's pick entry when you marked the subject absent, else None.
 
     Applies to any face-bearing sample (single- or multi-face); failed
     samples have no faces, so they can never be marked. Mirrors the UI's
-    absentPickFor.
+    absentPickFor. With ``subject_id``, a mark scoped to a different subject
+    does not apply; an unscoped mark applies to every subject view.
     """
     faces = sample.get('faces') or []
     if not faces or sample.get('status') not in (STATUS_EVALUATED, STATUS_AMBIGUOUS):
         return None
     pick = (picks or {}).get(sample.get('filename') or '')
     if isinstance(pick, dict) and pick.get('subject_absent') is True:
+        if subject_id is not None:
+            scope = pick.get('subject')
+            if scope is not None and scope != subject_id:
+                return None
         return pick
     return None
 
@@ -128,7 +145,7 @@ def _absent_copy(sample: dict) -> dict:
     return marked
 
 
-def resolve_picks(samples: Sequence[dict], picks: Optional[dict]) -> Tuple[List[dict], int]:
+def resolve_picks(samples: Sequence[dict], picks: Optional[dict], subject_id: Optional[int] = None) -> Tuple[List[dict], int]:
     """Apply subject-face picks and subject-absent marks to a sample list.
 
     A picked ambiguous sample becomes ``evaluated`` with ``primary`` set to
@@ -139,14 +156,17 @@ def resolve_picks(samples: Sequence[dict], picks: Optional[dict]) -> Tuple[List[
     paired comparisons skip it. Unmarked samples pass through unchanged;
     the input list is never mutated. Returns ``(resolved_samples,
     picks_used)`` where picks_used counts subject-face picks only.
+
+    ``subject_id`` (subjects mode) scopes which picks apply; see
+    :func:`valid_pick` and :func:`absent_pick`.
     """
     resolved: List[dict] = []
     used = 0
     for sample in samples:
-        if absent_pick(sample, picks) is not None:
+        if absent_pick(sample, picks, subject_id) is not None:
             resolved.append(_absent_copy(sample))
             continue
-        pick = valid_pick(sample, picks)
+        pick = valid_pick(sample, picks, subject_id)
         if pick is None:
             resolved.append(sample)
             continue
@@ -173,6 +193,7 @@ def detect_leakage(
     picks: Optional[dict],
     models: Sequence[str],
     sources: Sequence[str],
+    subject_id: Optional[int] = None,
 ) -> dict:
     """Scan a results document plus sample picks for identity leakage.
 
@@ -182,14 +203,18 @@ def detect_leakage(
     the inspection view; ``per_step`` carries the per-checkpoint rate
     ``flagged / evaluable`` per model per source, grouped by ``(step,
     is_raw)`` so RAW and EMA never share a rate.
+
+    ``subject_id`` (subjects mode) scopes pick resolution; samples
+    auto-resolved by ``subjects.subject_view`` carry ``picked_subject`` /
+    ``subject_face_index`` markers and are honored as their own pick.
     """
     raw_samples = results.get('samples') or []
-    resolved, picks_used = resolve_picks(raw_samples, picks)
+    resolved, picks_used = resolve_picks(raw_samples, picks, subject_id)
     # (resolved view, pick, absent) triples -- the pick/absent lookups run on
     # the RAW record (resolution flips status away from ambiguous/evaluated)
     # while the resolved copy supplies the scored-subject view downstream
     samples: List[Tuple[dict, Optional[dict], bool]] = [
-        (res, valid_pick(raw, picks), absent_pick(raw, picks) is not None)
+        (res, valid_pick(raw, picks, subject_id), absent_pick(raw, picks, subject_id) is not None)
         for raw, res in zip(raw_samples, resolved)
     ]
     refsets = results.get('refsets') or {}
@@ -221,9 +246,14 @@ def detect_leakage(
             # the adherence block instead of the leakage rate
             continue
         if pick is None:
-            unpicked_multi += 1
-            continue
-        subject_index = pick['face_index']
+            # auto-resolved by subject_view (assignment as the default pick)
+            if sample.get('picked_subject') and isinstance(sample.get('subject_face_index'), int):
+                subject_index = sample['subject_face_index']
+            else:
+                unpicked_multi += 1
+                continue
+        else:
+            subject_index = pick['face_index']
         step, is_raw = sample.get('step'), bool(sample.get('is_raw'))
         step_key: Optional[Tuple[int, bool]] = (
             (int(step), is_raw) if isinstance(step, int) else None
@@ -373,7 +403,12 @@ def detect_leakage(
         'picks_used': picks_used,
         'counts': {
             'multi_face_samples': sum(1 for s, _, _ in samples if len(s.get('faces') or []) >= 2),
-            'evaluable': sum(1 for _, p, _ in samples if p is not None),
+            # user picks plus samples auto-resolved by subject_view markers
+            'evaluable': sum(
+                1
+                for s, p, _ in samples
+                if p is not None or (s.get('picked_subject') and isinstance(s.get('subject_face_index'), int))
+            ),
             'unpicked_multi': unpicked_multi,
             'subject_absent': absent_count,
         },

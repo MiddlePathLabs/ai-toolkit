@@ -38,6 +38,161 @@ const STATUS_BADGE = {
   missing: 'border-gray-400/50 text-gray-500 dark:text-gray-400',
 } as const;
 
+// Multi-subject (minimal): confirm the auto proposal (names + review-queue
+// assignments), then switch the whole panel between confirmed subjects.
+// Deliberately plain -- layout polish comes after user feedback.
+const SUBJECT_REASON_LABEL: Record<string, string> = {
+  low_confidence: 'low confidence',
+  model_disagreement: 'models disagree',
+  collision: 'same picture',
+  no_anchors: 'no anchors',
+};
+
+function SubjectsSection({ identity }: { identity: IdentityEvalApi }) {
+  const proposal = identity.subjectsProposal;
+  const [names, setNames] = useState<Record<number, string>>({});
+  // assignments saved from this section: the proposal only refreshes on a
+  // discovery run, so the queue would otherwise keep showing them
+  const [assigned, setAssigned] = useState<Record<string, number>>({});
+  const confirmed = identity.subjectsConfirmed;
+  const subjects = useMemo(
+    () => (confirmed ? identity.confirmedSubjects : proposal?.subjects ?? []),
+    [confirmed, identity.confirmedSubjects, proposal],
+  );
+  const reviewFaces = useMemo(
+    () =>
+      (proposal?.faces ?? []).filter(
+        f => f.status === 'review' && assigned[`${f.key}#${f.face_index}`] === undefined,
+      ),
+    [proposal, assigned],
+  );
+
+  // One subject is the normal case: subjects mode would only drop the
+  // unassigned faces from the reference set, so offer nothing.
+  if (subjects.length < 2) return null;
+
+  const queue =
+    reviewFaces.length > 0 ? (
+      <div className="space-y-1 text-[11px]">
+        <div className="text-gray-500 dark:text-gray-400">
+          Review queue: {reviewFaces.length} face{reviewFaces.length === 1 ? '' : 's'} need an owner (unassigned faces stay out of the reference sets):
+        </div>
+        <ul className="max-h-40 space-y-0.5 overflow-y-auto">
+          {reviewFaces.map(f => (
+            <li key={`${f.key}#${f.face_index}`} className="flex items-center gap-1">
+              <span className="min-w-0 flex-1 truncate" title={f.key}>
+                {f.key.split(/[\/]/).pop()} #{f.face_index}
+              </span>
+              <span className="shrink-0 text-[10px] text-amber-600 dark:text-amber-400">
+                {f.reasons.map(reason => SUBJECT_REASON_LABEL[reason] ?? reason).join(', ')}
+              </span>
+              <select
+                defaultValue=""
+                aria-label={`Assign ${f.key} face ${f.face_index}`}
+                className={classNames(controlClass, 'shrink-0 px-1 py-0.5 text-[10px]')}
+                onChange={e => {
+                  const value = e.target.value;
+                  if (value === '') return;
+                  const subjectId = Number(value);
+                  setAssigned(prev => ({ ...prev, [`${f.key}#${f.face_index}`]: subjectId }));
+                  void identity.assignFaceSubject(
+                    f.key,
+                    f.face_index,
+                    subjectId,
+                    f.source === 'external' ? 'external' : 'training',
+                  );
+                }}
+              >
+                <option value="">assign…</option>
+                {subjects.map(s => (
+                  <option key={s.id} value={s.id}>
+                    {names[s.id] || s.name || `Subject ${s.id}`}
+                  </option>
+                ))}
+              </select>
+            </li>
+          ))}
+        </ul>
+      </div>
+    ) : null;
+
+  if (confirmed) {
+    return (
+      <div className="space-y-2 rounded border border-gray-300 p-2 dark:border-gray-600">
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-semibold">Subject</span>
+          <div className="flex overflow-hidden rounded border border-gray-300 text-xs dark:border-gray-600">
+            {subjects.map(s => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => identity.setSubject(s.id)}
+                aria-pressed={identity.subject === s.id}
+                className={classNames(
+                  'px-2 py-1',
+                  identity.subject === s.id
+                    ? 'bg-blue-500 text-white'
+                    : 'bg-white text-gray-700 hover:bg-gray-100 dark:bg-gray-900 dark:text-gray-300 dark:hover:bg-gray-800',
+                )}
+              >
+                {s.name || `Subject ${s.id}`}
+              </button>
+            ))}
+          </div>
+          <span className="ml-auto text-[10px] text-gray-500 dark:text-gray-400">
+            scores, checkpoints and leakage are per subject
+          </span>
+        </div>
+        {queue}
+      </div>
+    );
+  }
+
+  if (!proposal) return null;
+
+  return (
+    <div className="space-y-2 rounded border border-gray-300 p-2 dark:border-gray-600">
+      <div className="flex items-center gap-2">
+        <span className="text-xs font-semibold">Subjects</span>
+        <span className="text-[10px] text-gray-500 dark:text-gray-400">
+          {proposal.subjects.length} proposed · {proposal.counts.anchors ?? 0} anchored · {reviewFaces.length} need review
+        </span>
+      </div>
+      {proposal.subjects.map(s => (
+        <label key={s.id} className="flex items-center gap-2 text-xs">
+          <span className="w-28 shrink-0 text-gray-600 dark:text-gray-300">
+            Subject {s.id} <span className="text-[10px] text-gray-400">({s.anchor_count ?? 0} refs)</span>
+          </span>
+          <input
+            value={names[s.id] ?? s.name ?? ''}
+            onChange={e => setNames(prev => ({ ...prev, [s.id]: e.target.value }))}
+            placeholder="name (optional)"
+            className={classNames(controlClass, 'flex-1')}
+          />
+        </label>
+      ))}
+      {queue}
+      {proposal.notes.length > 0 && (
+        <ul className="list-disc space-y-0.5 pl-4 text-[10px] text-gray-500 dark:text-gray-400">
+          {proposal.notes.slice(0, 4).map((note, i) => (
+            <li key={i}>{note}</li>
+          ))}
+        </ul>
+      )}
+      <button
+        type="button"
+        className={classNames(controlClass, 'px-2 py-1 text-xs')}
+        onClick={() => void identity.confirmSubjects(names)}
+      >
+        Confirm {proposal.subjects.length} subjects
+      </button>
+      <div className="text-[10px] text-gray-500 dark:text-gray-400">
+        Confirmation activates per-subject scoring; re-run Evaluate afterwards. Unassigned faces stay out of the reference sets.
+      </div>
+    </div>
+  );
+}
+
 function imageUrl(path: string): string {
   return `/api/img/${encodeFilePathForUrl(path)}`;
 }
@@ -536,6 +691,11 @@ export default function IdentityEvalPanel({ job, identity, samplePaths, onClose,
             </div>
           )}
         </div>
+
+        {/* multi-subject: proposal confirmation + subject selector (minimal) */}
+        {(identity.subjectsProposal || identity.subjectsConfirmed) && (
+          <SubjectsSection identity={identity} />
+        )}
 
         {/* one instruction at a time: what this panel needs from you next */}
         <div className="flex items-start gap-2 rounded border border-blue-400/40 bg-blue-500/[0.06] px-2 py-1.5 text-[11px] leading-snug">

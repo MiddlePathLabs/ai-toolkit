@@ -14,6 +14,7 @@ import {
   type IdentitySampleResult,
   type IdentitySelection,
   type IdentitySource,
+  type IdentitySubjectInfo,
 } from '@/utils/identityEval';
 import { sanitizeCategories, type CheckpointReport } from '@/utils/identityCheckpoint';
 
@@ -25,6 +26,25 @@ export interface IdentityProgress {
   error?: string;
 }
 
+// Multi-subject proposal document (subjects.json, written by discovery)
+export interface SubjectProposalFace {
+  key: string;
+  source: string;
+  face_index: number;
+  status: 'anchor' | 'proposed' | 'review' | 'confirmed';
+  subject: number | null;
+  reasons: string[];
+}
+
+export interface SubjectProposal {
+  version: number;
+  subjects: IdentitySubjectInfo[];
+  faces: SubjectProposalFace[];
+  counts: Record<string, number>;
+  thresholds: Record<string, number>;
+  notes: string[];
+}
+
 interface StatusResponse {
   running: boolean;
   state: { pid: number; started_at?: string; sources?: string[]; device_mode?: string; sample_count?: number } | null;
@@ -33,6 +53,7 @@ interface StatusResponse {
   models: Record<string, unknown> | null;
   selection: IdentitySelection | null;
   refs?: IdentityRefs | null;
+  subject?: number | null;
 }
 
 export interface IdentityEvalApi {
@@ -51,6 +72,14 @@ export interface IdentityEvalApi {
   source: IdentitySource | 'both';
   setSource: (source: IdentitySource | 'both') => void;
   scoreSource: IdentitySource | 'combined';
+  // multi-subject: proposal, confirmed subjects, active subject selector
+  subjectsProposal: SubjectProposal | null;
+  confirmedSubjects: { id: number; name?: string | null }[];
+  subjectsConfirmed: boolean;
+  subject: number | null;
+  setSubject: (subject: number | null) => void;
+  confirmSubjects: (names: Record<number, string>) => Promise<void>;
+  assignFaceSubject: (faceKey: string, faceIndex: number, subjectId: number, source: 'training' | 'external') => Promise<void>;
   loadRefs: (refresh?: boolean) => Promise<void>;
   saveSelection: (update: {
     trainingRefs?: IdentitySelection['training_refs'];
@@ -79,9 +108,20 @@ export default function useIdentityEval(job: Job): IdentityEvalApi {
   const [source, setSource] = useState<IdentitySource | 'both'>('training');
   const [report, setReport] = useState<CheckpointReport | null>(null);
   const [reportLoading, setReportLoading] = useState(false);
+  const [subject, setSubject] = useState<number | null>(null);
+  const [subjectsProposal, setSubjectsProposal] = useState<SubjectProposal | null>(null);
   const jobId = job.id;
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const wasRunning = useRef(false);
+
+  // multi-subject: confirmed subjects from the selection; the active subject
+  // defaults to the first confirmed one until the user picks another
+  const subjectsConfirmed = selection?.subjects?.confirmed === true;
+  const confirmedSubjects = useMemo(
+    () => (subjectsConfirmed ? selection?.subjects?.subjects ?? [] : []),
+    [selection, subjectsConfirmed],
+  );
+  const activeSubject = subjectsConfirmed ? subject ?? confirmedSubjects[0]?.id ?? null : null;
 
   const applyStatus = useCallback((data: StatusResponse) => {
     setRunning(data.running);
@@ -91,14 +131,19 @@ export default function useIdentityEval(job: Job): IdentityEvalApi {
     if (data.refs) setRefs(data.refs as IdentityRefs);
   }, []);
 
-  const fetchStatus = useCallback(async () => {
+  // ``subjectOverride`` lets a caller that just changed the subject fetch for
+  // the new one: the callback in scope still closes over the old state.
+  const fetchStatus = useCallback(async (subjectOverride?: number | null) => {
+    const subject = subjectOverride === undefined ? activeSubject : subjectOverride;
     try {
-      const res = await apiClient.get<StatusResponse>(`/api/identity-eval/status`, { params: { jobId } });
+      const res = await apiClient.get<StatusResponse>(`/api/identity-eval/status`, {
+        params: { jobId, subject: subject ?? undefined },
+      });
       applyStatus(res.data);
     } catch (err) {
       console.error('identity-eval status failed:', err);
     }
-  }, [applyStatus, jobId]);
+  }, [applyStatus, jobId, activeSubject]);
 
   useEffect(() => {
     fetchStatus();
@@ -127,11 +172,12 @@ export default function useIdentityEval(job: Job): IdentityEvalApi {
       setLoading(true);
       setError(null);
       try {
-        const res = await apiClient.get<{ refs: IdentityRefs; selection: IdentitySelection; error?: string }>(`/api/identity-eval/refs`, {
+        const res = await apiClient.get<{ refs: IdentityRefs; selection: IdentitySelection; subjectsProposal?: SubjectProposal | null; error?: string }>(`/api/identity-eval/refs`, {
           params: { jobId, refresh: refresh ? 1 : undefined },
         });
         if (res.data.refs) setRefs(res.data.refs);
         if (res.data.selection) setSelection(res.data.selection);
+        if (res.data.subjectsProposal !== undefined) setSubjectsProposal(res.data.subjectsProposal);
       } catch (err) {
         console.error('identity-eval refs failed:', err);
         setError('Failed to load references');
@@ -235,11 +281,12 @@ export default function useIdentityEval(job: Job): IdentityEvalApi {
 
   // Checkpoint comparison report (Phase 2b): served from cache by the route,
   // recomputed by the compare worker when results or category tags changed.
-  const loadReport = useCallback(async () => {
+  const loadReport = useCallback(async (subjectOverride?: number | null) => {
+    const subject = subjectOverride === undefined ? activeSubject : subjectOverride;
     setReportLoading(true);
     try {
       const res = await apiClient.get<{ report: CheckpointReport | null; error?: string }>(`/api/identity-eval/compare`, {
-        params: { jobId },
+        params: { jobId, subject: subject ?? undefined },
       });
       if (res.data.error) setError(res.data.error);
       setReport(res.data.report ?? null);
@@ -249,7 +296,71 @@ export default function useIdentityEval(job: Job): IdentityEvalApi {
     } finally {
       setReportLoading(false);
     }
-  }, [jobId]);
+  }, [jobId, activeSubject]);
+
+  // Multi-subject: confirm the proposal (activates subjects mode) with
+  // optional names. The next status/report fetch carries ?subject= and the
+  // worker's next run scores per subject.
+  const confirmSubjects = useCallback(
+    async (names: Record<number, string>) => {
+      // the input shows the proposal's name until you type over it, so a
+      // cleared field would otherwise blank a name the proposal carried
+      const subjects = (subjectsProposal?.subjects ?? []).map(s => ({
+        id: s.id,
+        name: (names[s.id] ?? s.name ?? '').trim() || null,
+      }));
+      if (subjects.length === 0) {
+        setError('No proposed subjects to confirm');
+        return;
+      }
+      try {
+        await apiClient.post(`/api/identity-eval/refs`, {
+          jobId,
+          subjects: { confirmed: true, subjects },
+        });
+        setSelection(prev =>
+          prev ? { ...prev, subjects: { confirmed: true, subjects } } : prev,
+        );
+        setSubject(subjects[0].id);
+        // fetch for the confirmed subject now; the state update above is not
+        // visible to these closures yet
+        await fetchStatus(subjects[0].id);
+        await loadReport(subjects[0].id);
+      } catch (err) {
+        console.error('identity-eval subject confirm failed:', err);
+        setError('Failed to confirm subjects');
+      }
+    },
+    [jobId, subjectsProposal, fetchStatus, loadReport],
+  );
+
+  // Multi-subject: correct one reference face's subject assignment. Sends the
+  // full entry (the route replaces entries wholesale per key), merging the
+  // new face_subjects mapping over the existing entry.
+  const assignFaceSubject = useCallback(
+    async (faceKey: string, faceIndex: number, subjectId: number, source: 'training' | 'external') => {
+      const section = source === 'external' ? 'external_refs' : 'training_refs';
+      const existing = selection?.[section]?.[faceKey] ?? {};
+      const entry = {
+        ...existing,
+        face_subjects: { ...(existing.face_subjects ?? {}), [String(faceIndex)]: subjectId },
+      };
+      setSelection(prev =>
+        prev ? { ...prev, [section]: { ...prev[section], [faceKey]: entry } } : prev,
+      );
+      try {
+        await apiClient.post(`/api/identity-eval/refs`, {
+          jobId,
+          [source === 'external' ? 'externalRefs' : 'trainingRefs']: { [faceKey]: entry },
+        });
+      } catch (err) {
+        console.error('identity-eval face subject save failed:', err);
+        setError('Failed to save face assignment');
+        fetchStatus();
+      }
+    },
+    [jobId, selection, fetchStatus],
+  );
 
   const saveSelection = useCallback(
     async (update: {
@@ -296,7 +407,7 @@ export default function useIdentityEval(job: Job): IdentityEvalApi {
       try {
         const res = await apiClient.post<{ report: CheckpointReport | null; categories: Record<string, string>; error?: string }>(
           `/api/identity-eval/compare`,
-          { jobId, categories: sanitizeCategories(categories) },
+          { jobId, categories: sanitizeCategories(categories), subject: activeSubject },
         );
         if (res.data.error) setError(res.data.error);
         if (res.data.report) setReport(res.data.report);
@@ -309,7 +420,7 @@ export default function useIdentityEval(job: Job): IdentityEvalApi {
       }
       return ok;
     },
-    [jobId],
+    [jobId, activeSubject],
   );
 
   // refresh the report when a run finishes (results.json just changed)
@@ -328,8 +439,8 @@ export default function useIdentityEval(job: Job): IdentityEvalApi {
   // everywhere in the UI (overlay, summaries, sorting) -- same resolution the
   // Python report builder applies, so both sides agree.
   const resolvedSamples = useMemo(
-    () => resolveSamplePicks(results?.samples ?? [], selection?.sample_picks),
-    [results, selection],
+    () => resolveSamplePicks(results?.samples ?? [], selection?.sample_picks, activeSubject),
+    [results, selection, activeSubject],
   );
   const index = useMemo(() => buildIdentityIndex(results ? { samples: resolvedSamples } : null), [results, resolvedSamples]);
   const disagreements = useMemo(
@@ -352,6 +463,13 @@ export default function useIdentityEval(job: Job): IdentityEvalApi {
     source,
     setSource,
     scoreSource,
+    subjectsProposal,
+    confirmedSubjects,
+    subjectsConfirmed,
+    subject: activeSubject,
+    setSubject,
+    confirmSubjects,
+    assignFaceSubject,
     loadRefs,
     saveSelection,
     addExternalFiles,

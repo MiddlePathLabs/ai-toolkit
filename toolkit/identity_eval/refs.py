@@ -186,6 +186,8 @@ def prune_selection(selection: dict, training_paths: List[str], external_names: 
     ``sample_picks`` (Phase 2e) is carried through untouched: it is keyed by
     generated-sample filename, which refs discovery knows nothing about.
     Entries for samples that were later deleted are harmless orphans.
+    ``subjects`` (multi-subject confirmation) is carried through untouched as
+    well: subject ids and names are not per-image state.
     """
     training_keys = {_normalize(p) for p in training_paths}
     external_keys = set(external_names)
@@ -194,5 +196,41 @@ def prune_selection(selection: dict, training_paths: List[str], external_names: 
         'training_refs': {k: v for k, v in selection.get('training_refs', {}).items() if _normalize(k) in training_keys},
         'external_refs': {k: v for k, v in selection.get('external_refs', {}).items() if k in external_keys},
         'sample_picks': selection.get('sample_picks', {}),
+        'subjects': selection.get('subjects'),
     }
     return pruned
+
+
+def face_subject_override(entry: Optional[dict], face_index: int) -> Optional[int]:
+    """Confirmed subject id for one reference face from a selection entry.
+
+    Multi-subject confirmations store per-face assignments in the entry's
+    optional ``face_subjects`` map (``face_index -> subject id``). JSON object
+    keys are strings, so both forms are accepted.
+    """
+    if not isinstance(entry, dict):
+        return None
+    mapping = entry.get('face_subjects')
+    if not isinstance(mapping, dict):
+        return None
+    value = mapping.get(str(face_index), mapping.get(face_index))
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def confirmed_subject_meta(selection: Optional[dict]) -> Optional[dict]:
+    """The selection's ``subjects`` section when the user confirmed a proposal.
+
+    Returns the section (``{'confirmed': True, 'subjects': [{'id', 'name'}]}``)
+    or None when multi-subject mode is not active. Unconfirmed proposals never
+    activate subjects mode; scoring stays single-subject until then.
+    """
+    if not isinstance(selection, dict):
+        return None
+    meta = selection.get('subjects')
+    if not isinstance(meta, dict) or meta.get('confirmed') is not True:
+        return None
+    if not isinstance(meta.get('subjects'), list):
+        return None
+    return meta

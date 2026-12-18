@@ -47,6 +47,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--sources', default='training', help='comma-separated: training,external')
     parser.add_argument('--args-file', default=None, help='JSON file: {"samples": [paths]} for run')
     parser.add_argument('--video-frames', type=int, default=5, help='evenly spaced frames scored per video sample')
+    parser.add_argument('--subject', type=int, default=None, help='subjects mode: build the report for one subject id')
     return parser
 
 
@@ -71,21 +72,37 @@ def main() -> int:
         if args.command == 'compare':
             from toolkit.identity_eval import checkpoint_compare
             from toolkit.identity_eval import refs as refs_mod
+            from toolkit.identity_eval import subjects as subjects_mod
 
             results = checkpoint_compare_json(args.output_root, args.job_name)
             if results is None:
                 emit({'type': 'error', 'command': 'compare', 'message': 'no results.json found; run an evaluation first'})
                 return 1
+            picks = refs_mod.load_selection(refs_mod.selection_path(runner.identity_dir)).get('sample_picks', {})
+            report_results = results
+            subject_id = args.subject
+            if subject_id is not None:
+                if not results.get('subjects_mode'):
+                    emit({'type': 'error', 'command': 'compare', 'message': 'results are not subjects-mode; re-run the evaluation after confirming subjects'})
+                    return 1
+                report_results = subjects_mod.subject_view(results, subject_id, picks)
+            elif results.get('subjects_mode'):
+                # a v5 document has no pooled numbers to report: posting it
+                # through the single-subject builder would read per-subject
+                # scores as {mean, max} and write a report full of nulls
+                emit({'type': 'error', 'command': 'compare', 'message': 'results are subjects-mode; pass --subject N to build a per-subject report'})
+                return 1
             prompt_texts = checkpoint_compare.extract_prompt_texts(runner.load_job_config())
-            selection = refs_mod.load_selection(refs_mod.selection_path(runner.identity_dir))
             report = checkpoint_compare.build_checkpoint_report(
-                results,
+                report_results,
                 checkpoint_compare.load_categories(runner.identity_dir),
                 prompt_texts,
                 checkpoint_compare.convergence_summary(runner.job_dir),
-                picks=selection.get('sample_picks', {}),
+                picks=picks,
+                subject_id=subject_id,
             )
-            report_path = os.path.join(runner.identity_dir, 'checkpoint_report.json')
+            report_name = 'checkpoint_report.json' if subject_id is None else f'checkpoint_report.subject{subject_id}.json'
+            report_path = os.path.join(runner.identity_dir, report_name)
             with open(report_path + '.tmp', 'w', encoding='utf-8') as handle:
                 json.dump(report, handle)
             os.replace(report_path + '.tmp', report_path)
@@ -94,6 +111,7 @@ def main() -> int:
                     'type': 'result',
                     'command': 'compare',
                     'report_path': report_path,
+                    'subject': subject_id,
                     'steps': len(report['steps']),
                     'pairs': len(report['pairs']),
                     'models': report['models'],

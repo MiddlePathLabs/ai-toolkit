@@ -32,12 +32,22 @@ from .scoring import (
     mean_cosine,
     parse_sample_filename,
 )
+from .subjects import (
+    PROPOSAL_VERSION,
+    average_linkage,
+    otsu_threshold,
+    propose_subjects,
+    resolve_subject_votes,
+    subject_view,
+)
 
 __all__ = [
     'DetectedFace',
     'EmbeddingCache',
     'FaceDetector',
     'IdentityEvalRunner',
+    'PROPOSAL_VERSION',
+    'average_linkage',
     'build_checkpoint_report',
     'choose_device',
     'convergence_summary',
@@ -49,7 +59,11 @@ __all__ = [
     'loo_band',
     'max_cosine',
     'mean_cosine',
+    'otsu_threshold',
     'parse_sample_filename',
+    'propose_subjects',
     'resolve_device',
+    'resolve_subject_votes',
     'save_selection',
+    'subject_view',
 ]

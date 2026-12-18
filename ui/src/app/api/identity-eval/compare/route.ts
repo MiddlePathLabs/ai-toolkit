@@ -10,10 +10,13 @@ import fsp from 'fs/promises';
 import path from 'path';
 import {
   getIdentityJobContext,
+  parseSubjectParam,
   readJsonFile,
+  resolveSubjectId,
   runIdentityWorker,
   writeJsonFile,
   type IdentityJobContext,
+  type SelectionDocument,
 } from '@/server/identityEval';
 import { reportFreshByMtimes } from '@/utils/identityCheckpoint';
 
@@ -33,6 +36,14 @@ interface CompareReport {
   version?: number;
   steps?: unknown[];
   pairs?: unknown[];
+  subject?: number;
+}
+
+// Per-subject reports (subjects mode) live beside the legacy report so a
+// subject switch never serves another subject's cached numbers.
+function reportPathFor(context: IdentityJobContext, subject: number | null): string {
+  if (subject === null) return context.reportPath;
+  return path.join(context.identityDir, `checkpoint_report.subject${subject}.json`);
 }
 
 // The report is stale when results, category tags, sample picks or the loss
@@ -44,13 +55,13 @@ interface CompareReport {
 // be rebuilt, not served).
 const REPORT_VERSION = 5;
 
-async function reportIsFresh(context: IdentityJobContext, report: CompareReport | null): Promise<boolean> {
+async function reportIsFresh(context: IdentityJobContext, report: CompareReport | null, reportPath: string): Promise<boolean> {
   if (!report || report.version !== REPORT_VERSION) return false;
   const [resultsMtime, categoriesMtime, picksMtime, reportMtime, lossMtime, lossWalMtime] = await Promise.all([
     mtime(context.resultsPath),
     mtime(context.categoriesPath),
     mtime(path.join(context.identityDir, 'selection.json')),
-    mtime(context.reportPath),
+    mtime(reportPath),
     mtime(path.join(context.jobDir, 'loss_log.db')),
     mtime(path.join(context.jobDir, 'loss_log.db-wal')),
   ]);
@@ -64,11 +75,10 @@ async function reportIsFresh(context: IdentityJobContext, report: CompareReport 
   });
 }
 
-async function buildReport(context: IdentityJobContext): Promise<{ error: string | null }> {
-  const result = await runIdentityWorker(
-    ['--command', 'compare', '--job-name', context.job.name, '--output-root', context.trainingFolder],
-    120 * 1000,
-  );
+async function buildReport(context: IdentityJobContext, subject: number | null): Promise<{ error: string | null }> {
+  const args = ['--command', 'compare', '--job-name', context.job.name, '--output-root', context.trainingFolder];
+  if (subject !== null) args.push('--subject', String(subject));
+  const result = await runIdentityWorker(args, 120 * 1000);
   if (!result.ok) {
     return {
       error: result.timedOut
@@ -91,26 +101,40 @@ export async function GET(request: NextRequest) {
   const context = await getIdentityJobContext(jobId);
   if (!context) return NextResponse.json({ error: 'Job not found' }, { status: 400 });
 
+  // subjects-mode selector; results that are subjects-mode resolve to a
+  // subject even without the parameter (see resolveSubjectId)
+  const requested = parseSubjectParam(request.nextUrl.searchParams.get('subject'));
+
   const noResults = (await mtime(context.resultsPath)) < 0;
   if (noResults) {
     // no evaluation yet: nothing to compare, but categories may still be edited
     return NextResponse.json({ report: null, categories: await loadCategories(context) });
   }
 
-  let report = await readJsonFile<CompareReport>(context.reportPath);
+  // which subject this report is about: a v5 document always resolves to one
+  // (legacy v4 results resolve to null and keep the pooled report)
+  const [results, selection] = await Promise.all([
+    readJsonFile<Record<string, unknown>>(context.resultsPath),
+    readJsonFile<SelectionDocument>(path.join(context.identityDir, 'selection.json')),
+  ]);
+  const subject = resolveSubjectId(requested, results, selection);
+
+  const reportPath = reportPathFor(context, subject);
+  let report = await readJsonFile<CompareReport>(reportPath);
   let error: string | null = null;
-  if (!(await reportIsFresh(context, report))) {
-    const built = await buildReport(context);
+  if (!(await reportIsFresh(context, report, reportPath))) {
+    const built = await buildReport(context, subject);
     error = built.error;
-    report = error ? report : await readJsonFile<CompareReport>(context.reportPath);
+    report = error ? report : await readJsonFile<CompareReport>(reportPath);
   }
   if (!report && error) return NextResponse.json({ error }, { status: 500 });
-  return NextResponse.json({ report, categories: await loadCategories(context), error });
+  return NextResponse.json({ report, categories: await loadCategories(context), error, subject });
 }
 
 interface CategoryUpdate {
   jobId: string;
   categories: Record<string, string>;
+  subject?: number | null;
 }
 
 // Prompt-index keys, category strings trimmed and length-capped; empty
@@ -147,8 +171,15 @@ export async function POST(request: Request) {
   if ((await mtime(context.resultsPath)) < 0) {
     return NextResponse.json({ categories, report: null });
   }
-  const built = await buildReport(context);
-  const report = await readJsonFile<CompareReport>(context.reportPath);
+  const [results, selection] = await Promise.all([
+    readJsonFile<Record<string, unknown>>(context.resultsPath),
+    readJsonFile<SelectionDocument>(path.join(context.identityDir, 'selection.json')),
+  ]);
+  const requested =
+    typeof body.subject === 'number' && Number.isInteger(body.subject) && body.subject >= 0 ? body.subject : null;
+  const subject = resolveSubjectId(requested, results, selection);
+  const built = await buildReport(context, subject);
+  const report = await readJsonFile<CompareReport>(reportPathFor(context, subject));
   if (built.error) return NextResponse.json({ error: built.error, categories, report }, { status: 500 });
   return NextResponse.json({ categories, report });
 }

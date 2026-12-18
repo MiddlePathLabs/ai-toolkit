@@ -315,6 +315,7 @@ def build_checkpoint_report(
     prompt_texts: Optional[Dict[int, str]],
     convergence: Optional[dict],
     picks: Optional[dict] = None,
+    subject_id: Optional[int] = None,
 ) -> dict:
     """Assemble the full checkpoint report from a results.json document.
 
@@ -323,12 +324,16 @@ def build_checkpoint_report(
     evaluated ones *before* any grouping, so stats, strips, paired
     comparisons and drift all see the same resolved view. The leakage
     block is computed from the same inputs.
+
+    ``subject_id`` (subjects mode) scopes pick resolution and stamps the
+    report with ``'subject'``; callers pass a ``subjects.subject_view``
+    document as ``results`` so every stat is per subject.
     """
     # Phase 2e lazy imports (leakage, like drift, reads helpers from this
     # module; a top-level import would be circular)
     from .leakage import detect_leakage, resolve_picks
 
-    resolved_samples, picks_used = resolve_picks(results.get('samples') or [], picks)
+    resolved_samples, picks_used = resolve_picks(results.get('samples') or [], picks, subject_id)
     # detect_leakage re-resolves picks itself and must see the ORIGINAL
     # statuses (resolution flips ambiguous -> evaluated, which would hide
     # the picks from its own valid_pick lookup)
@@ -353,7 +358,7 @@ def build_checkpoint_report(
     has_raw = any(is_raw for _, is_raw in ordered_keys)
 
     step_entries = []
-    leakage_block = detect_leakage(raw_results, picks, models, sources)
+    leakage_block = detect_leakage(raw_results, picks, models, sources, subject_id)
     step_leakage = {(item['step'], item['is_raw']): item['rates'] for item in leakage_block['per_step']}
     for group_key in ordered_keys:
         step, is_raw = group_key
@@ -468,6 +473,8 @@ def build_checkpoint_report(
         'convergence': convergence,
         'notes': notes,
     }
+    if subject_id is not None:
+        report['subject'] = subject_id
     # Phase 2d drift warnings. Imported here, not at module top: drift reads
     # helpers from this module, so a top-level import would be circular.
     # Drift sees the pick-resolved results document (a picked subject face

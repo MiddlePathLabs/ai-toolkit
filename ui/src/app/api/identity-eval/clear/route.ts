@@ -32,6 +32,13 @@ export async function POST(request: Request) {
   await fsp.rm(context.runStatePath, { force: true });
   // video-sample stills belong to results.json (still_path), so they go with it
   await fsp.rm(path.join(context.identityDir, 'frames'), { recursive: true, force: true });
+  // per-subject checkpoint reports belong to the results they were built from
+  const identityEntries = await fsp.readdir(context.identityDir).catch(() => [] as string[]);
+  await Promise.all(
+    identityEntries
+      .filter(name => /^checkpoint_report(\.subject\d+)?\.json$/.test(name))
+      .map(name => fsp.rm(path.join(context.identityDir, name), { force: true })),
+  );
   if (includeCache) {
     await fsp.rm(context.cacheDir, { recursive: true, force: true });
   }

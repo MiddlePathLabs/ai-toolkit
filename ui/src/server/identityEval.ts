@@ -26,6 +26,7 @@ export interface IdentityJobContext {
   externalDir: string;
   cacheDir: string;
   refsPath: string;
+  subjectsPath: string;
   resultsPath: string;
   progressPath: string;
   runStatePath: string;
@@ -51,6 +52,7 @@ export async function getIdentityJobContext(jobId: string): Promise<IdentityJobC
     externalDir: path.join(identityDir, 'external_refs'),
     cacheDir: path.join(identityDir, 'emb_cache'),
     refsPath: path.join(identityDir, 'refs.json'),
+    subjectsPath: path.join(identityDir, 'subjects.json'),
     resultsPath: path.join(identityDir, 'results.json'),
     progressPath: path.join(identityDir, 'progress.json'),
     runStatePath: path.join(identityDir, 'run_state.json'),
@@ -213,6 +215,53 @@ export interface SelectionDocument {
   training_refs: Record<string, unknown>;
   external_refs: Record<string, unknown>;
   sample_picks?: Record<string, unknown>;
+  // Multi-subject mode: confirmed proposal + subject names. Optional and
+  // additive -- selection version stays 1 (the worker resets the file on a
+  // version mismatch, so a bump would wipe existing selections).
+  subjects?: {
+    confirmed?: boolean;
+    subjects?: { id: number; name?: string | null }[];
+  } | null;
+}
+
+// Confirmed subjects (multi-subject mode) and the ids a results document
+// knows about; see resolveSubjectId for how a request picks one.
+export function confirmedSubjectIds(selection: SelectionDocument | null | undefined): number[] {
+  if (selection?.subjects?.confirmed !== true) return [];
+  return (selection.subjects.subjects ?? [])
+    .filter(entry => entry && Number.isInteger(entry.id))
+    .map(entry => entry.id);
+}
+
+// Subject ids a subjects-mode results document knows about (its proposal
+// snapshot), used when the selection lost its confirmation.
+export function declaredSubjectIds(results: unknown): number[] {
+  const declared = (results as { subjects?: { id?: unknown }[] } | null)?.subjects ?? [];
+  return declared
+    .filter(entry => entry && Number.isInteger(entry?.id))
+    .map(entry => entry.id as number);
+}
+
+// Which subject a status/compare request is about. A v5 (subjects-mode)
+// document has no pooled numbers, so it must never reach the v4-shaped
+// consumers: the requested id wins when it is a known subject, otherwise the
+// first confirmed one (then the first declared one). Legacy v4 results always
+// resolve to null, so ?subject= cannot break a single-subject job.
+export function resolveSubjectId(
+  requested: number | null,
+  results: unknown,
+  selection: SelectionDocument | null | undefined,
+): number | null {
+  if (!(results as { subjects_mode?: boolean } | null)?.subjects_mode) return null;
+  const allowed = [...new Set([...confirmedSubjectIds(selection), ...declaredSubjectIds(results)])];
+  if (requested !== null && allowed.includes(requested)) return requested;
+  return allowed.length > 0 ? allowed[0] : null;
+}
+
+// ?subject= as sent by the panel: absent, or a small non-negative integer.
+export function parseSubjectParam(raw: string | null): number | null {
+  if (raw === null || !/^\d{1,3}$/.test(raw)) return null;
+  return Number(raw);
 }
 
 // One chain per selection file: concurrent saves (e.g. picking subject faces
