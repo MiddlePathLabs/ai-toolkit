@@ -17,6 +17,7 @@ import {
   type IdentitySubjectInfo,
 } from '@/utils/identityEval';
 import { sanitizeCategories, type CheckpointReport } from '@/utils/identityCheckpoint';
+import usePersistentState from '@/hooks/usePersistentState';
 
 export interface IdentityProgress {
   phase: string;
@@ -34,6 +35,9 @@ export interface SubjectProposalFace {
   status: 'anchor' | 'proposed' | 'review' | 'confirmed';
   subject: number | null;
   reasons: string[];
+  // per-model assignment evidence (subject/score/margin over the runner-up);
+  // anchors carry no margin -- they defined the clusters
+  per_model?: Record<string, { subject: number | null; score: number | null; margin: number | null }>;
 }
 
 export interface SubjectProposal {
@@ -77,6 +81,9 @@ export interface IdentityEvalApi {
   confirmedSubjects: { id: number; name?: string | null }[];
   subjectsConfirmed: boolean;
   subject: number | null;
+  // display name of the active subject (subjects mode only) for chips and
+  // pick-UI wording; null in single-subject jobs
+  subjectLabel: string | null;
   setSubject: (subject: number | null) => void;
   confirmSubjects: (names: Record<number, string>) => Promise<void>;
   assignFaceSubject: (faceKey: string, faceIndex: number, subjectId: number, source: 'training' | 'external') => Promise<void>;
@@ -98,6 +105,7 @@ export interface IdentityEvalApi {
 }
 
 export default function useIdentityEval(job: Job): IdentityEvalApi {
+  const jobId = job.id;
   const [refs, setRefs] = useState<IdentityRefs | null>(null);
   const [selection, setSelection] = useState<IdentitySelection | null>(null);
   const [results, setResults] = useState<IdentityResults | null>(null);
@@ -108,20 +116,31 @@ export default function useIdentityEval(job: Job): IdentityEvalApi {
   const [source, setSource] = useState<IdentitySource | 'both'>('training');
   const [report, setReport] = useState<CheckpointReport | null>(null);
   const [reportLoading, setReportLoading] = useState(false);
-  const [subject, setSubject] = useState<number | null>(null);
+  // the subject selection persists per job like the device mode does
+  const [subject, setSubject] = usePersistentState<number | null>(`${jobId}:subject`, null);
   const [subjectsProposal, setSubjectsProposal] = useState<SubjectProposal | null>(null);
-  const jobId = job.id;
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const wasRunning = useRef(false);
 
   // multi-subject: confirmed subjects from the selection; the active subject
-  // defaults to the first confirmed one until the user picks another
+  // defaults to the first confirmed one until the user picks another. A
+  // persisted id that is no longer confirmed falls back to the first one.
   const subjectsConfirmed = selection?.subjects?.confirmed === true;
   const confirmedSubjects = useMemo(
     () => (subjectsConfirmed ? selection?.subjects?.subjects ?? [] : []),
     [selection, subjectsConfirmed],
   );
-  const activeSubject = subjectsConfirmed ? subject ?? confirmedSubjects[0]?.id ?? null : null;
+  const activeSubject = subjectsConfirmed
+    ? subject != null && confirmedSubjects.some(s => s.id === subject)
+      ? subject
+      : confirmedSubjects[0]?.id ?? null
+    : null;
+  // display name of the active subject for chips and pick-UI wording
+  const subjectLabel = useMemo(() => {
+    if (!subjectsConfirmed || activeSubject == null) return null;
+    const name = confirmedSubjects.find(s => s.id === activeSubject)?.name?.trim();
+    return name ? name : `Subject ${activeSubject}`;
+  }, [subjectsConfirmed, activeSubject, confirmedSubjects]);
 
   const applyStatus = useCallback((data: StatusResponse) => {
     setRunning(data.running);
@@ -388,7 +407,14 @@ export default function useIdentityEval(job: Job): IdentityEvalApi {
         // Sample picks change the checkpoint report (pick resolution feeds
         // the stats/comparisons; twin marks feed the leakage rate) -- ref
         // exclusions do not (they affect the next run, not the stored one).
-        if (update.samplePicks) loadReport();
+        // They also change the per-subject view the status route serves
+        // (subjectView applies picks), so refetch it: in subjects mode the
+        // pick UI reads the view's samples and would otherwise show the
+        // pre-pick assignment until the next poll.
+        if (update.samplePicks) {
+          loadReport();
+          fetchStatus();
+        }
       } catch (err) {
         console.error('identity-eval selection save failed:', err);
         setError('Failed to save selection');
@@ -467,6 +493,7 @@ export default function useIdentityEval(job: Job): IdentityEvalApi {
     confirmedSubjects,
     subjectsConfirmed,
     subject: activeSubject,
+    subjectLabel,
     setSubject,
     confirmSubjects,
     assignFaceSubject,

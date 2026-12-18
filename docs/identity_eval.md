@@ -462,12 +462,25 @@ confirms a proposal.
   document is never served to the v4-shaped consumers. The status route
   serves the view via the TS mirror `subjectView` in
   `ui/src/utils/identityEval.ts`.
-- **UI**: the panel's Subjects section confirms the proposal (names +
-  review-queue assignments) and then switches the whole panel between
-  confirmed subjects. The review queue stays available after confirmation
-  (assignments saved there win at refset-build time) and drops a face from
-  the queue once it is saved. Minimal first version; layout polish pending
-  feedback.
+- **UI**: the panel's Subjects section confirms the proposal and then
+  switches the whole panel between confirmed subjects. The confirmation view
+  shows **all** proposed assignments as face-crop grids grouped by subject
+  (a lookalike false-accept auto-assigns with high confidence and would slip
+  through a review-queue-only UI), with per-model confidence-margin chips
+  (informative, not a filter) and a move dropdown on every face; the review
+  queue keeps its assign dropdown and gains face crops plus an image-level
+  exclude action. Confirmed mode offers an "Edit subjects" flow that re-runs
+  discovery so the proposal regenerates with the overrides marked confirmed;
+  until then the panel merges `face_subjects` overrides client-side, the same
+  merge the worker applies at refset-build time. Sample picks and absent
+  marks carry the active subject's scope (shown in the pick UI, e.g. "mark
+  Alice absent"); on video samples a pick still addresses the representative
+  frame's faces — the scope selects *which subject* the pick answers for,
+  not which frame, so no special video wording is needed. Sample cards carry
+  a subject chip on the score overlay, the checkpoint section has a subject
+  selector next to the model/source selectors, the subject choice persists
+  per job like the device mode, and a banner asks for a re-run when
+  confirmed subjects still show pre-confirmation (pooled) results.
 
 Validation: Phase 0 spike on `datasets/test` (56 images, 82 faces) separated
 both subjects with 100% anchor purity on both models, 68/68 assignments

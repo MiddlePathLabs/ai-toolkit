@@ -233,6 +233,7 @@ export default function SampleImages({ job }: SampleImagesProps) {
               source={identity.scoreSource}
               disagree={identity.disagreements.get(identityKey)}
               running={identity.running}
+              subjectLabel={identity.subjectLabel}
             />
           }
         />

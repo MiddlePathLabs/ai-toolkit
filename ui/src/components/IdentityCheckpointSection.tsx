@@ -258,6 +258,9 @@ export default function IdentityCheckpointSection({
   onFilterStep,
   storageKey = 'identity',
   onDirtyChange,
+  subjects = [],
+  activeSubject = null,
+  onSubjectChange,
 }: {
   report: CheckpointReport | null;
   loading: boolean;
@@ -268,6 +271,11 @@ export default function IdentityCheckpointSection({
   // per-job namespace so the chosen model/source/weights survive a reopen
   storageKey?: string;
   onDirtyChange?: (dirty: boolean) => void;
+  // multi-subject: confirmed subjects + the active one; the report is
+  // per-subject, so the selector switches which subject's numbers show
+  subjects?: { id: number; name?: string | null }[];
+  activeSubject?: number | null;
+  onSubjectChange?: (id: number) => void;
 }) {
   const models = report?.models ?? [];
   const [model, setModel] = usePersistentState<ScoreModel>(`${storageKey}:checkpoint-model`, 'arcface');
@@ -370,6 +378,21 @@ export default function IdentityCheckpointSection({
             {sources.map(s => (
               <option key={s} value={s}>
                 {s} refs
+              </option>
+            ))}
+          </select>
+        )}
+        {subjects.length > 1 && activeSubject != null && onSubjectChange && (
+          <select
+            aria-label="Subject"
+            className={classNames(controlClass, sources.length > 1 ? '' : 'ml-auto', 'px-1 py-0.5 text-[10px]')}
+            value={activeSubject}
+            onChange={e => onSubjectChange(Number(e.target.value))}
+            title="Checkpoint numbers are computed per subject — switch to see another subject's report"
+          >
+            {subjects.map(s => (
+              <option key={s.id} value={s.id}>
+                {s.name || `Subject ${s.id}`}
               </option>
             ))}
           </select>

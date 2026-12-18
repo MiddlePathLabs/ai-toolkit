@@ -1,8 +1,10 @@
 # Identity Eval: Multi-Subject Support (Plan)
 
-Status: **Phases 0–4 implemented and verified; minimal UI shipped; full UI
-polish pending user feedback.** Companion to `docs/identity_eval.md`, which
-documents the shipped behavior (see its "Multi-subject datasets" section).
+Status: **Phases 0–4 implemented and verified; UI polish shipped** (face-grid
+confirmation with move dropdowns, edit-after-confirm, subject-scoped picks,
+subject chips/selectors, persisted subject, stale-results banner). Companion
+to `docs/identity_eval.md`, which documents the shipped behavior (see its
+"Multi-subject datasets" section).
 This file keeps the design rationale and the Phase 0 spike evidence.
 
 Implementation notes (what shipped vs this plan):
@@ -21,10 +23,13 @@ Implementation notes (what shipped vs this plan):
   `ui/src/utils/identityEval.ts` (`subjectView`, scoped
   `samplePickFor`/`absentPickFor`/`resolveSamplePicks`); tests:
   `test_identity_subject_view.py`, `ui/testing/identity-subjects.test.ts`.
-- Minimal UI: `SubjectsSection` in `IdentityEvalPanel.tsx` (confirmation with
-  names + review-queue assignment dropdowns, then a subject selector that
-  switches the whole panel). Hook: `useIdentityEval` gained subject state,
-  `confirmSubjects`, `assignFaceSubject`.
+- Minimal UI (shipped, then polished per the UI handover doc):
+  `SubjectsSection` in `IdentityEvalPanel.tsx` (confirmation with names +
+  review-queue assignment dropdowns, then a subject selector that switches
+  the whole panel; polish added all-assignment face grids with move
+  dropdowns, an edit-after-confirm flow, scoped picks and subject chips).
+  Hook: `useIdentityEval` gained subject state, `confirmSubjects`,
+  `assignFaceSubject`.
 - Review follow-ups (all resolved): `closest_ref` keeps the legacy
   `model -> source` nesting; the view keeps clip-level video numbers
   (`primary` median, `frame_spread`) and only cuts per-frame scores per
@@ -38,9 +43,8 @@ Implementation notes (what shipped vs this plan):
 - Verification: 177 Python tests + 64 UI tests pass, `tsc` clean on both
   configs, real-model E2E on `datasets/test` (discovery → proposal →
   confirm → v5 scoring → per-subject reports).
-- Remaining: full UI polish after user feedback; manual checklist (run
-  during training, CPU policy unaffected) not yet re-verified for subjects
-  mode.
+- Remaining: manual checklist (run during training, CPU policy unaffected)
+  not yet re-verified for subjects mode.
 
 ## Goal
 

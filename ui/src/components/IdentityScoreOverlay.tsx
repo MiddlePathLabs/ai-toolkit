@@ -16,9 +16,11 @@ interface IdentityScoreOverlayProps {
   source: IdentitySource | 'combined';
   disagree?: boolean;
   running?: boolean;
+  // multi-subject: display name of the subject these scores belong to
+  subjectLabel?: string | null;
 }
 
-export default function IdentityScoreOverlay({ sample, source, disagree, running }: IdentityScoreOverlayProps) {
+export default function IdentityScoreOverlay({ sample, source, disagree, running, subjectLabel }: IdentityScoreOverlayProps) {
   if (!sample) {
     if (!running) return null;
     return (
@@ -38,6 +40,14 @@ export default function IdentityScoreOverlay({ sample, source, disagree, running
     >
       <span className={classNames('inline-block h-1.5 w-1.5 shrink-0 rounded-full', style.dot)} />
       <span className={classNames('truncate font-medium tabular-nums', style.text)}>{info.label}</span>
+      {subjectLabel && (
+        <span
+          title={`These scores are for ${subjectLabel} — switch subjects in the identity panel`}
+          className="shrink-0 rounded-sm bg-sky-500/40 px-1 text-[0.85em] font-semibold text-sky-50"
+        >
+          {subjectLabel}
+        </span>
+      )}
       {disagree && (
         <span
           title="ArcFace and SFace rank this sample more than a third of the set apart"

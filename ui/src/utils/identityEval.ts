@@ -257,6 +257,36 @@ export function subjectView(
   } as IdentityResults;
 }
 
+// Multi-subject: the effective assignment of one proposal face after applying
+// the selection's face_subjects overrides -- the same merge the worker applies
+// at refset-build time (runner._subject_assignment_lookup), so edits made after
+// the last discovery still win without a re-run. `excluded` reads the
+// image-level exclusion so the panel can hide faces excluded since the
+// proposal was written (the proposal only regenerates on discovery).
+export function effectiveFaceSubject(
+  face: { key: string; face_index: number; subject: number | null; source?: string },
+  selection: IdentitySelection | null,
+): { subject: number | null; overridden: boolean; excluded: boolean } {
+  const section = face.source === 'external' ? selection?.external_refs : selection?.training_refs;
+  const entry = section?.[face.key];
+  const override = entry?.face_subjects?.[String(face.face_index)];
+  return {
+    subject: override ?? face.subject,
+    overridden: override != null,
+    excluded: entry?.excluded === true,
+  };
+}
+
+// Multi-subject: confirmed subjects whose results predate the confirmation.
+// The status route serves a per-subject view (subject_view set) once a v5 run
+// exists; pooled v4 results carry neither subjects_mode nor subject_view, so
+// the panel can tell stale results apart and ask for a re-run instead of
+// showing pooled numbers next to a subject selector.
+export function subjectsResultsStale(subjectsConfirmed: boolean, results: IdentityResults | null | undefined): boolean {
+  if (!subjectsConfirmed || !results) return false;
+  return results.subject_view == null && results.subjects_mode !== true;
+}
+
 export interface IdentityRefImage {
   path: string;
   name: string;
@@ -535,6 +565,12 @@ export function sanitizeSamplePicks(entries: IdentitySelection['sample_picks'] |
     if (!/^[^\\/:*?"<>|]{1,200}$/.test(key)) continue;
     if (!value || typeof value !== 'object') continue;
     const clean: IdentitySamplePick = {};
+    // multi-subject scope: which subject this pick/absent mark addresses
+    // (mirrors the refs route sanitizer, which keeps the scope on absent
+    // marks too -- it is set before the absent branch below)
+    if (value.subject === null || (Number.isInteger(value.subject) && (value.subject as number) >= 0 && (value.subject as number) <= 64)) {
+      clean.subject = value.subject as number | null;
+    }
     if (value.subject_absent === true) {
       // an absent mark cannot coexist with a subject face or twin marks
       clean.subject_absent = true;
@@ -613,7 +649,7 @@ export function promptLabel(promptIdx: number | null | undefined): string {
 // then a run, then the two decisions only you can make (subject picks and
 // no-trigger marks), and finally points at the numbers. Pure so the panel
 // stays declarative and the order is test-pinned.
-export type IdentityNextAction = 'refs' | 'run' | 'picks' | 'absent' | 'report' | null;
+export type IdentityNextAction = 'refs' | 'run' | 'picks' | 'absent' | 'report' | 'subjects' | null;
 
 export interface IdentityNextStep {
   text: string;
@@ -629,11 +665,24 @@ export function nextStepHint(state: {
   unpickedMulti: number;
   absentMarks: number;
   hasReport: boolean;
+  // multi-subject: a proposal with 2+ subjects awaiting confirmation, and
+  // confirmed subjects whose results predate the confirmation (pooled v4)
+  subjectsProposalPending?: boolean;
+  subjectsStale?: boolean;
 }): IdentityNextStep {
   if (state.running) return { text: 'Scoring samples — you can keep working.', action: null };
   if (state.refsLoading && !state.hasRefs) return { text: 'Discovering reference photos…', action: null };
   if (state.trainingRefs === 0) return { text: 'Add reference photos of your subject to start.', action: 'refs' };
+  if (state.subjectsProposalPending) {
+    return {
+      text: 'Review the proposed subjects below and confirm the partition to enable per-subject scoring.',
+      action: 'subjects',
+    };
+  }
   if (state.scoredSamples === 0) return { text: 'Run the evaluation to score the samples.', action: 'run' };
+  if (state.subjectsStale) {
+    return { text: 'Subjects are confirmed — re-run the evaluation to score per subject.', action: 'run' };
+  }
   if (state.unpickedMulti > 0) {
     return {
       text: `${state.unpickedMulti} multi-person sample${state.unpickedMulti === 1 ? '' : 's'} still need${state.unpickedMulti === 1 ? 's' : ''} a subject pick.`,

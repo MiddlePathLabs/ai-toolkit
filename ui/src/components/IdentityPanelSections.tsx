@@ -133,6 +133,8 @@ export function MultiPersonSamples({
   externalRefs,
   results,
   source,
+  subjectScope,
+  subjectLabel,
   onSavePick,
   onMarkAbsent,
   onToggleTwin,
@@ -144,6 +146,10 @@ export function MultiPersonSamples({
   externalRefs: IdentityRefImage[];
   results: IdentityEvalApi['results'];
   source: IdentitySource | 'combined';
+  // multi-subject: the active subject picks/marks are scoped to (null in
+  // single-subject jobs) and its display name for wording
+  subjectScope?: number | null;
+  subjectLabel?: string | null;
   onSavePick: (sample: IdentitySampleResult, faceIndex: number | null) => void;
   onMarkAbsent: (sample: IdentitySampleResult, absent: boolean) => void;
   onToggleTwin: (sample: IdentitySampleResult, faceIndex: number) => void;
@@ -168,6 +174,20 @@ export function MultiPersonSamples({
   if (multi.length === 0) return null;
 
   const loo = (model: string): number | null => results?.refsets?.[source]?.loo?.[model] ?? null;
+  // The subject face of a sample in the current view: a stored pick that
+  // applies under the active subject scope, else the subject-view assignment
+  // marker -- in subjects mode the per-subject view marks samples the
+  // assignment resolved (picked_subject / subject_face_index) and the
+  // assignment acts as the default pick, so these samples must not ask for
+  // a pick they already have. Video samples: a pick addresses the
+  // representative frame's faces; the subject scope selects WHICH subject
+  // the pick answers for, not which frame, so it composes with the existing
+  // video wording without special cases.
+  const subjectFaceOf = (sample: IdentitySampleResult): number | null => {
+    const pick = samplePickFor(sample, picks, subjectScope);
+    if (pick?.face_index != null) return pick.face_index;
+    return sample.picked_subject === true ? sample.subject_face_index ?? null : null;
+  };
   // per-model leakage chips for one non-subject face (current source only)
   const levelsFor = (face: IdentityFace): { model: 'arcface' | 'sface'; level: 'resembles' | 'likely_duplicate'; mean: number; band: number }[] => {
     const out: { model: 'arcface' | 'sface'; level: 'resembles' | 'likely_duplicate'; mean: number; band: number }[] = [];
@@ -200,19 +220,20 @@ export function MultiPersonSamples({
           Multi-person samples
         </span>
         <span className="text-xs text-gray-500 dark:text-gray-400">
-          {multi.length} · {multi.filter(s => samplePickFor(s, picks)).length} picked
+          {multi.length} · {multi.filter(s => subjectFaceOf(s) != null).length} picked
         </span>
       </div>
       <p className="text-[10px] text-gray-500 dark:text-gray-400">
+        {subjectLabel ? `Picks and marks here apply to ${subjectLabel}. ` : ''}
         Click the intended subject&apos;s face. &quot;possible duplicate&quot; = that face scores at or above the LOO band (as close to
         your references as they are to each other); &quot;resembles subject&quot; = within {0.1.toFixed(1)} below it — informational. Levels
         are per model; mark a twin yourself when you see one at full resolution.
       </p>
       <div className="space-y-1.5">
         {multi.map(sample => {
-          const pick = samplePickFor(sample, picks);
-          const absent = absentPickFor(sample, picks) !== null;
-          const subject = absent ? null : (pick?.face_index ?? null);
+          const pick = samplePickFor(sample, picks, subjectScope);
+          const absent = absentPickFor(sample, picks, subjectScope) !== null;
+          const subject = absent ? null : subjectFaceOf(sample);
           const open = openFile === sample.filename;
           // "flagged" keeps the checkpoint rate's meaning (possible duplicate
           // or user twin mark); resembles-level faces get their own count
@@ -238,9 +259,13 @@ export function MultiPersonSamples({
                 {absent ? (
                   <span
                     className="shrink-0 rounded border border-sky-400/60 px-1 text-[10px] text-sky-700 dark:text-sky-300"
-                    title="You marked the subject as not in this picture — the sample is excluded from likeness summaries and checked for trigger adherence instead"
+                    title={
+                      subjectLabel
+                        ? `You marked ${subjectLabel} as not in this picture — the sample is excluded from ${subjectLabel}'s likeness summaries and checked for trigger adherence instead`
+                        : 'You marked the subject as not in this picture — the sample is excluded from likeness summaries and checked for trigger adherence instead'
+                    }
                   >
-                    no subject · excluded
+                    {subjectLabel ? `${subjectLabel} absent` : 'no subject'} · excluded
                   </span>
                 ) : subject == null ? (
                   <span className="shrink-0 rounded border border-amber-400/60 px-1 text-[10px] text-amber-700 dark:text-amber-300">needs pick</span>
@@ -254,8 +279,12 @@ export function MultiPersonSamples({
                 <div className="space-y-1.5 border-t border-gray-200 p-1.5 dark:border-gray-700">
                   <p className="text-[10px] text-gray-400 dark:text-gray-500">
                     {absent
-                      ? 'marked as subject-absent — click a face to pick a subject after all'
-                      : 'click a face to set it as the subject — the other faces are then checked for duplication'}
+                      ? subjectLabel
+                        ? `marked as “${subjectLabel} is not in this picture” — click a face to pick ${subjectLabel} after all`
+                        : 'marked as subject-absent — click a face to pick a subject after all'
+                      : subjectLabel
+                        ? `click ${subjectLabel}'s face — the other faces are then checked for duplication of ${subjectLabel}`
+                        : 'click a face to set it as the subject — the other faces are then checked for duplication'}
                   </p>
                   {sample.faces.map(face => {
                     const isSubject = face.index === subject;
@@ -280,7 +309,13 @@ export function MultiPersonSamples({
                         <button
                           type="button"
                           onClick={() => onSavePick(sample, isSubject ? null : face.index)}
-                          aria-label={isSubject ? `Face ${face.index + 1} is the subject — click to un-pick` : `Make face ${face.index + 1} the subject of ${sample.filename}`}
+                          aria-label={
+                            isSubject
+                              ? `Face ${face.index + 1} is ${subjectLabel ?? 'the subject'} — click to un-pick`
+                              : subjectLabel
+                                ? `Make face ${face.index + 1} ${subjectLabel}'s face in ${sample.filename}`
+                                : `Make face ${face.index + 1} the subject of ${sample.filename}`
+                          }
                           aria-pressed={isSubject}
                           className={classNames(
                             'block shrink-0 rounded p-0 transition',
@@ -372,12 +407,22 @@ export function MultiPersonSamples({
                       )}
                       title={
                         absent
-                          ? 'Click to un-mark — the sample returns to needing a subject pick'
-                          : 'Mark that none of these faces is your subject (e.g. a prompt without the trigger). The sample leaves the likeness summaries and joins the trigger-adherence check instead.'
+                          ? subjectLabel
+                            ? `Click to un-mark — the sample returns to needing a ${subjectLabel} pick`
+                            : 'Click to un-mark — the sample returns to needing a subject pick'
+                          : subjectLabel
+                            ? `Mark that none of these faces is ${subjectLabel} (e.g. a prompt without the trigger). The sample leaves ${subjectLabel}'s likeness summaries and joins the trigger-adherence check instead.`
+                            : 'Mark that none of these faces is your subject (e.g. a prompt without the trigger). The sample leaves the likeness summaries and joins the trigger-adherence check instead.'
                       }
                       onClick={() => onMarkAbsent(sample, !absent)}
                     >
-                      {absent ? '✓ no one is the subject' : 'No one is the subject'}
+                      {absent
+                        ? subjectLabel
+                          ? `✓ ${subjectLabel} absent`
+                          : '✓ no one is the subject'
+                        : subjectLabel
+                          ? `mark ${subjectLabel} absent`
+                          : 'No one is the subject'}
                     </button>
                     <span className="text-[10px] text-gray-400 dark:text-gray-500">judge duplicates from the full image, not the crops</span>
                   </div>
@@ -401,6 +446,8 @@ export function TriggerAdherence({
   picks,
   results,
   source,
+  subjectScope,
+  subjectLabel,
   onMarkAbsent,
   onOpenSample,
 }: {
@@ -408,6 +455,10 @@ export function TriggerAdherence({
   picks: IdentitySelection['sample_picks'] | null | undefined;
   results: { refsets?: Partial<Record<IdentitySource | 'combined', { loo?: Record<string, number | null> } | null>> };
   source: IdentitySource | 'combined';
+  // multi-subject: the active subject absent marks are scoped to (null in
+  // single-subject jobs) and its display name for wording
+  subjectScope?: number | null;
+  subjectLabel?: string | null;
   onMarkAbsent: (sample: IdentitySampleResult, absent: boolean) => void;
   onOpenSample: (path: string) => void;
 }) {
@@ -417,7 +468,7 @@ export function TriggerAdherence({
     () => samples.filter(s => s.faces.length > 0 && (s.status === 'evaluated' || s.status === 'ambiguous')),
     [samples],
   );
-  const marked = useMemo(() => eligible.filter(s => absentPickFor(s, picks)), [eligible, picks]);
+  const marked = useMemo(() => eligible.filter(s => absentPickFor(s, picks, subjectScope)), [eligible, picks, subjectScope]);
   // typed in the 1-based numbering the samples show (Sample 1..N); the set
   // holds raw 0-based prompt_idx values, which is what samples compare against
   const promptFilter = useMemo(() => {
@@ -435,10 +486,10 @@ export function TriggerAdherence({
   const candidates = useMemo(() => {
     if (promptFilter.size === 0) return [];
     return eligible
-      .filter(s => s.prompt_idx != null && promptFilter.has(s.prompt_idx) && absentPickFor(s, picks) === null)
+      .filter(s => s.prompt_idx != null && promptFilter.has(s.prompt_idx) && absentPickFor(s, picks, subjectScope) === null)
       .sort((a, b) => (b.step ?? 0) - (a.step ?? 0) || a.filename.localeCompare(b.filename))
       .slice(0, 40);
-  }, [eligible, picks, promptFilter]);
+  }, [eligible, picks, promptFilter, subjectScope]);
 
   const loo = (model: string) => results?.refsets?.[source]?.loo?.[model] ?? null;
   const verdictChip = (sample: IdentitySampleResult, model: 'arcface' | 'sface') => {
@@ -491,10 +542,18 @@ export function TriggerAdherence({
             ? 'border-sky-400/70 bg-sky-500/10 text-sky-700 dark:text-sky-300'
             : 'border-gray-300 text-gray-500 hover:bg-gray-100 dark:border-gray-600 dark:text-gray-400 dark:hover:bg-gray-800',
         )}
-        title={isMarked ? 'Un-mark — the sample returns to the likeness summaries' : 'Mark: the subject is not in this picture'}
+        title={
+          isMarked
+            ? subjectLabel
+              ? `Un-mark — the sample returns to ${subjectLabel}'s likeness summaries`
+              : 'Un-mark — the sample returns to the likeness summaries'
+            : subjectLabel
+              ? `Mark: ${subjectLabel} is not in this picture`
+              : 'Mark: the subject is not in this picture'
+        }
         onClick={() => onMarkAbsent(sample, !isMarked)}
       >
-        {isMarked ? '✓ absent' : 'mark absent'}
+        {isMarked ? (subjectLabel ? `✓ ${subjectLabel} absent` : '✓ absent') : subjectLabel ? `mark ${subjectLabel} absent` : 'mark absent'}
       </button>
     </div>
   );
@@ -505,7 +564,8 @@ export function TriggerAdherence({
         Trigger adherence {marked.length > 0 ? `· ${marked.length} marked` : ''}
       </summary>
       <p className="text-[10px] text-gray-500 dark:text-gray-400">
-        Mark samples where <span className="font-medium">no one in the picture is your subject</span> (a prompt without the trigger should render the
+        {subjectLabel ? `Marks here apply to ${subjectLabel}. ` : ''}
+        Mark samples where <span className="font-medium">no one in the picture is {subjectLabel ?? 'your subject'}</span> (a prompt without the trigger should render the
         base model&apos;s person, not yours). Marked samples leave the likeness summaries; their faces are then checked against the LOO band —
         <span className="text-red-600 dark:text-red-400"> leaked</span> = a face reached the band anyway,{' '}
         <span className="text-amber-700 dark:text-amber-300">borderline</span> = within 0.1 below it,{' '}

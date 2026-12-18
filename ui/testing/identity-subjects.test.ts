@@ -4,12 +4,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   absentPickFor,
+  effectiveFaceSubject,
+  nextStepHint,
   resolveSamplePicks,
   samplePickFor,
+  sanitizeSamplePicks,
   subjectView,
+  subjectsResultsStale,
+  type IdentityResults,
   type IdentityResultsV5,
   type IdentitySamplePick,
   type IdentitySampleResultV5,
+  type IdentitySelection,
 } from '../src/utils/identityEval';
 
 const face = (index: number, subject: number | null, scores: Record<string, number>, status = 'assigned') => ({
@@ -201,4 +207,93 @@ test('a video keeps its clip-level numbers in the subject view', () => {
   assert.equal(subjectView(results, 1).samples.some(s => s.filename === 'clip_a.mp4'), false);
   const picked: Record<string, IdentitySamplePick> = { 'clip_a.mp4': { face_index: 0, subject: 1 } };
   assert.equal(subjectView(results, 1, picked).samples.some(s => s.filename === 'clip_a.mp4'), true);
+});
+
+// ------------------------------------------------ polish helpers (UI handover)
+
+test('effectiveFaceSubject merges selection overrides over the proposal', () => {
+  const selection: IdentitySelection = {
+    version: 1,
+    training_refs: { 'a.jpg': { face_subjects: { 0: 1 } }, 'b.jpg': { excluded: true } },
+    external_refs: { 'ext.jpg': { face_subjects: { 2: 0 } } },
+  };
+  // an override wins over the proposal subject
+  assert.deepEqual(effectiveFaceSubject({ key: 'a.jpg', face_index: 0, subject: 0, source: 'training' }, selection), {
+    subject: 1,
+    overridden: true,
+    excluded: false,
+  });
+  // no override: the proposal subject stands
+  assert.deepEqual(effectiveFaceSubject({ key: 'a.jpg', face_index: 1, subject: 0, source: 'training' }, selection), {
+    subject: 0,
+    overridden: false,
+    excluded: false,
+  });
+  // subject id 0 is a valid override (nullish merge, not falsy)
+  assert.deepEqual(effectiveFaceSubject({ key: 'ext.jpg', face_index: 2, subject: 1, source: 'external' }, selection), {
+    subject: 0,
+    overridden: true,
+    excluded: false,
+  });
+  // the image-level exclusion surfaces so the panel can hide the face
+  assert.equal(effectiveFaceSubject({ key: 'b.jpg', face_index: 0, subject: 0, source: 'training' }, selection).excluded, true);
+  // no selection: proposal values pass through untouched
+  assert.deepEqual(effectiveFaceSubject({ key: 'a.jpg', face_index: 0, subject: 0 }, null), {
+    subject: 0,
+    overridden: false,
+    excluded: false,
+  });
+});
+
+test('subjectsResultsStale detects confirmed subjects with pre-confirmation results', () => {
+  const pooledV4 = { version: 4 } as IdentityResults;
+  const perSubjectView = { version: 4, subjects_mode: false, subject_view: 0 } as IdentityResults;
+  const rawV5 = { version: 5, subjects_mode: true } as IdentityResults;
+  assert.equal(subjectsResultsStale(true, pooledV4), true, 'pooled v4 next to confirmed subjects is stale');
+  assert.equal(subjectsResultsStale(true, perSubjectView), false, 'a per-subject view is fresh');
+  assert.equal(subjectsResultsStale(true, rawV5), false, 'raw v5 is per-subject data');
+  assert.equal(subjectsResultsStale(false, pooledV4), false, 'single-subject jobs never stale');
+  assert.equal(subjectsResultsStale(true, null), false, 'no results yet is not stale, it is unrun');
+});
+
+test('nextStepHint teaches the subjects steps (confirm, then re-run)', () => {
+  const base = {
+    running: false,
+    refsLoading: false,
+    hasRefs: true,
+    trainingRefs: 5,
+    scoredSamples: 0,
+    unpickedMulti: 0,
+    absentMarks: 0,
+    hasReport: false,
+  };
+  // a pending proposal asks for confirmation before the first run
+  const pending = nextStepHint({ ...base, subjectsProposalPending: true });
+  assert.equal(pending.action, 'subjects');
+  assert.match(pending.text, /confirm/i);
+  // confirmed subjects with pooled results ask for a re-run
+  const stale = nextStepHint({ ...base, scoredSamples: 10, subjectsStale: true });
+  assert.equal(stale.action, 'run');
+  assert.match(stale.text, /re-run/i);
+  // fresh per-subject results fall through to the normal flow
+  const fresh = nextStepHint({ ...base, scoredSamples: 10, unpickedMulti: 2, subjectsStale: false });
+  assert.equal(fresh.action, 'picks');
+  // single-subject flow is unchanged when the fields are absent
+  assert.equal(nextStepHint(base).action, 'run');
+  assert.equal(nextStepHint({ ...base, scoredSamples: 10, unpickedMulti: 2 }).action, 'picks');
+});
+
+test('sanitizeSamplePicks keeps the subject scope like the refs route', () => {
+  const cleaned = sanitizeSamplePicks({
+    'pick.jpg': { face_index: 1, subject: 2 },
+    'absent.jpg': { subject_absent: true, subject: 0 },
+    'unscoped.jpg': { face_index: 0, subject: null },
+    'bad.jpg': { face_index: 0, subject: 100 },
+  }) ?? {};
+  assert.deepEqual(cleaned['pick.jpg'], { face_index: 1, subject: 2 });
+  // the scope survives on absent marks (set before the absent branch)
+  assert.deepEqual(cleaned['absent.jpg'], { subject_absent: true, subject: 0 });
+  assert.deepEqual(cleaned['unscoped.jpg'], { face_index: 0, subject: null });
+  // out-of-range subject ids are dropped, the rest of the entry survives
+  assert.deepEqual(cleaned['bad.jpg'], { face_index: 0 });
 });

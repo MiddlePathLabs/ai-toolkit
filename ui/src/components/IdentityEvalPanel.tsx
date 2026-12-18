@@ -9,12 +9,15 @@ import classNames from 'classnames';
 import { LuLoader, LuRefreshCw, LuX } from 'react-icons/lu';
 import { FaPlay, FaStop, FaTrash } from 'react-icons/fa';
 import type { Job } from '@prisma/client';
-import type { IdentityEvalApi } from '@/hooks/useIdentityEval';
+import type { IdentityEvalApi, SubjectProposalFace } from '@/hooks/useIdentityEval';
 import {
+  effectiveFaceSubject,
   groupSummariesByStep,
   nextStepHint,
   normalizeRefPath,
+  samplePickFor,
   selectionForImage,
+  subjectsResultsStale,
   type IdentityRefImage,
   type IdentitySampleResult,
   type IdentitySource,
@@ -38,9 +41,13 @@ const STATUS_BADGE = {
   missing: 'border-gray-400/50 text-gray-500 dark:text-gray-400',
 } as const;
 
-// Multi-subject (minimal): confirm the auto proposal (names + review-queue
-// assignments), then switch the whole panel between confirmed subjects.
-// Deliberately plain -- layout polish comes after user feedback.
+// Multi-subject: confirm the auto proposal (names + per-face assignments),
+// then switch the whole panel between confirmed subjects. The confirmation
+// view shows ALL proposed assignments as face-crop grids -- a lookalike
+// false-accept auto-assigns with high confidence and would slip through a
+// review-queue-only UI (Phase 0 spike). Every face carries a move dropdown;
+// confirmed mode offers an edit flow that re-runs discovery so the proposal
+// regenerates with the overrides marked confirmed.
 const SUBJECT_REASON_LABEL: Record<string, string> = {
   low_confidence: 'low confidence',
   model_disagreement: 'models disagree',
@@ -48,28 +55,156 @@ const SUBJECT_REASON_LABEL: Record<string, string> = {
   no_anchors: 'no anchors',
 };
 
+// Per-model confidence margins over the runner-up subject (anchors carry no
+// margin -- they defined the clusters). Shown per model, never merged into
+// one number: informative, not a filter.
+function faceMarginChips(face: SubjectProposalFace) {
+  return Object.entries(face.per_model ?? {}).map(([model, m]) => {
+    if (m.margin == null) return null;
+    const short = model === 'arcface' ? 'A' : model === 'sface' ? 'S' : model;
+    const name = model === 'arcface' ? 'ArcFace' : model === 'sface' ? 'SFace' : model;
+    return (
+      <span
+        key={model}
+        className="rounded border border-gray-300 px-1 text-[9px] tabular-nums text-gray-500 dark:border-gray-600 dark:text-gray-400"
+        title={`${name} confidence margin over the runner-up subject: ${m.margin.toFixed(3)} — informative, not a filter`}
+      >
+        {short} {m.margin.toFixed(3)}
+      </span>
+    );
+  });
+}
+
 function SubjectsSection({ identity }: { identity: IdentityEvalApi }) {
   const proposal = identity.subjectsProposal;
+  const selection = identity.selection;
   const [names, setNames] = useState<Record<number, string>>({});
-  // assignments saved from this section: the proposal only refreshes on a
-  // discovery run, so the queue would otherwise keep showing them
-  const [assigned, setAssigned] = useState<Record<string, number>>({});
+  // confirmed mode shows the selector; "Edit subjects" re-opens the
+  // confirmation view and re-runs discovery so the proposal regenerates
+  const [editing, setEditing] = useState(false);
   const confirmed = identity.subjectsConfirmed;
-  const subjects = useMemo(
-    () => (confirmed ? identity.confirmedSubjects : proposal?.subjects ?? []),
-    [confirmed, identity.confirmedSubjects, proposal],
-  );
-  const reviewFaces = useMemo(
+  const subjects = useMemo(() => {
+    if (confirmed && !editing) return identity.confirmedSubjects;
+    const proposed = proposal?.subjects ?? [];
+    // a regenerated proposal with fewer than two subjects must not make a
+    // confirmed section vanish -- fall back to the confirmed list
+    if (proposed.length >= 2 || !confirmed) return proposed;
+    return identity.confirmedSubjects;
+  }, [confirmed, editing, identity.confirmedSubjects, proposal]);
+
+  // face-crop lookup: proposal face (key, face_index) -> image path + bbox.
+  // Training keys are the canonical path form, external keys the content
+  // name -- the same contract the selection entries use.
+  const faceCrop = useMemo(() => {
+    const map = new Map<string, { path: string; bbox: number[] }>();
+    for (const image of identity.refs?.training?.images ?? []) {
+      const key = normalizeRefPath(image.path);
+      for (const face of image.faces) map.set(`${key}#${face.index}`, { path: image.path, bbox: face.bbox });
+    }
+    for (const image of identity.refs?.external?.images ?? []) {
+      for (const face of image.faces) map.set(`${image.name}#${face.index}`, { path: image.path, bbox: face.bbox });
+    }
+    return map;
+  }, [identity.refs]);
+
+  // effective assignments: selection face_subjects overrides win over the
+  // proposal (client-side merge; the proposal only regenerates on discovery),
+  // and faces excluded since the proposal was written are hidden
+  const faces = useMemo(
     () =>
-      (proposal?.faces ?? []).filter(
-        f => f.status === 'review' && assigned[`${f.key}#${f.face_index}`] === undefined,
-      ),
-    [proposal, assigned],
+      (proposal?.faces ?? [])
+        .map(face => ({ face, effective: effectiveFaceSubject(face, selection) }))
+        .filter(({ effective }) => !effective.excluded),
+    [proposal, selection],
   );
+  const reviewFaces = faces.filter(({ effective }) => effective.subject == null);
+
+  const nameFor = (id: number): string => {
+    const typed = names[id];
+    if (typed != null && typed.trim() !== '') return typed;
+    return subjects.find(s => s.id === id)?.name ?? identity.confirmedSubjects.find(s => s.id === id)?.name ?? `Subject ${id}`;
+  };
+  const nameValue = (s: { id: number; name?: string | null }): string =>
+    names[s.id] ?? s.name ?? identity.confirmedSubjects.find(c => c.id === s.id)?.name ?? '';
+
+  const moveFace = (face: SubjectProposalFace, subjectId: number) => {
+    void identity.assignFaceSubject(face.key, face.face_index, subjectId, face.source === 'external' ? 'external' : 'training');
+  };
+  // image-level exclusion (the selection schema has no per-face exclude);
+  // reversible via the References section checkbox
+  const excludeFace = (face: SubjectProposalFace) => {
+    const existing = (face.source === 'external' ? selection?.external_refs : selection?.training_refs)?.[face.key] ?? {};
+    if (face.source === 'external') identity.saveSelection({ externalRefs: { [face.key]: { ...existing, excluded: true } } });
+    else identity.saveSelection({ trainingRefs: { [face.key]: { ...existing, excluded: true } } });
+  };
 
   // One subject is the normal case: subjects mode would only drop the
   // unassigned faces from the reference set, so offer nothing.
   if (subjects.length < 2) return null;
+
+  const faceCard = ({ face, effective }: { face: SubjectProposalFace; effective: { subject: number | null } }) => {
+    const crop = faceCrop.get(`${face.key}#${face.face_index}`);
+    const label = `${face.key.split(/[\\/]/).pop()} #${face.face_index}`;
+    return (
+      <div key={`${face.key}#${face.face_index}`} className="flex w-20 flex-col items-center gap-0.5">
+        {crop ? (
+          <FaceCropThumb src={crop.path} bbox={crop.bbox} size={64} />
+        ) : (
+          <div className="flex h-16 w-16 items-center justify-center rounded border border-dashed border-gray-300 text-[9px] text-gray-400 dark:border-gray-600">
+            no crop
+          </div>
+        )}
+        <span className="max-w-full truncate text-[9px] text-gray-500 dark:text-gray-400" title={face.key}>
+          {label}
+        </span>
+        {faceMarginChips(face)}
+        <select
+          aria-label={`Move ${label} to another subject`}
+          title="Move this face to another subject — saves immediately"
+          className={classNames(controlClass, 'w-full px-0.5 py-0 text-[9px]')}
+          value={effective.subject ?? ''}
+          onChange={e => {
+            const value = e.target.value;
+            if (value === '') return;
+            moveFace(face, Number(value));
+          }}
+        >
+          {effective.subject == null && <option value="">assign…</option>}
+          {subjects.map(s => (
+            <option key={s.id} value={s.id}>
+              {nameFor(s.id)}
+            </option>
+          ))}
+        </select>
+      </div>
+    );
+  };
+
+  const subjectGroup = (s: { id: number; name?: string | null; anchor_count?: number }, groupFaces: typeof faces) => (
+    <div key={s.id} className="space-y-1">
+      <label className="flex items-center gap-2 text-xs">
+        <span className="w-28 shrink-0 truncate text-gray-600 dark:text-gray-300" title={nameFor(s.id)}>
+          {nameFor(s.id)}{' '}
+          <span className="text-[10px] text-gray-400">
+            ({groupFaces.length} face{groupFaces.length === 1 ? '' : 's'}
+            {s.anchor_count != null ? ` · ${s.anchor_count} anchors` : ''})
+          </span>
+        </span>
+        <input
+          value={nameValue(s)}
+          onChange={e => setNames(prev => ({ ...prev, [s.id]: e.target.value }))}
+          placeholder="name (optional)"
+          aria-label={`Name for subject ${s.id}`}
+          className={classNames(controlClass, 'min-w-0 flex-1')}
+        />
+      </label>
+      {groupFaces.length > 0 ? (
+        <div className="flex flex-wrap gap-1">{groupFaces.map(faceCard)}</div>
+      ) : (
+        <p className="text-[10px] text-gray-400 dark:text-gray-500">no faces assigned</p>
+      )}
+    </div>
+  );
 
   const queue =
     reviewFaces.length > 0 ? (
@@ -78,45 +213,72 @@ function SubjectsSection({ identity }: { identity: IdentityEvalApi }) {
           Review queue: {reviewFaces.length} face{reviewFaces.length === 1 ? '' : 's'} need an owner (unassigned faces stay out of the reference sets):
         </div>
         <ul className="max-h-40 space-y-0.5 overflow-y-auto">
-          {reviewFaces.map(f => (
-            <li key={`${f.key}#${f.face_index}`} className="flex items-center gap-1">
-              <span className="min-w-0 flex-1 truncate" title={f.key}>
-                {f.key.split(/[\/]/).pop()} #{f.face_index}
-              </span>
-              <span className="shrink-0 text-[10px] text-amber-600 dark:text-amber-400">
-                {f.reasons.map(reason => SUBJECT_REASON_LABEL[reason] ?? reason).join(', ')}
-              </span>
-              <select
-                defaultValue=""
-                aria-label={`Assign ${f.key} face ${f.face_index}`}
-                className={classNames(controlClass, 'shrink-0 px-1 py-0.5 text-[10px]')}
-                onChange={e => {
-                  const value = e.target.value;
-                  if (value === '') return;
-                  const subjectId = Number(value);
-                  setAssigned(prev => ({ ...prev, [`${f.key}#${f.face_index}`]: subjectId }));
-                  void identity.assignFaceSubject(
-                    f.key,
-                    f.face_index,
-                    subjectId,
-                    f.source === 'external' ? 'external' : 'training',
-                  );
-                }}
-              >
-                <option value="">assign…</option>
-                {subjects.map(s => (
-                  <option key={s.id} value={s.id}>
-                    {names[s.id] || s.name || `Subject ${s.id}`}
-                  </option>
-                ))}
-              </select>
-            </li>
-          ))}
+          {reviewFaces.map(({ face }) => {
+            const crop = faceCrop.get(`${face.key}#${face.face_index}`);
+            const label = `${face.key.split(/[\\/]/).pop()} #${face.face_index}`;
+            return (
+              <li key={`${face.key}#${face.face_index}`} className="flex items-center gap-1.5">
+                {crop && <FaceCropThumb src={crop.path} bbox={crop.bbox} size={28} />}
+                <span className="min-w-0 flex-1 truncate" title={face.key}>
+                  {label}
+                </span>
+                <span className="shrink-0 text-[10px] text-amber-600 dark:text-amber-400">
+                  {face.reasons.map(reason => SUBJECT_REASON_LABEL[reason] ?? reason).join(', ')}
+                </span>
+                <select
+                  aria-label={`Assign ${label}`}
+                  className={classNames(controlClass, 'shrink-0 px-1 py-0.5 text-[10px]')}
+                  value=""
+                  onChange={e => {
+                    const value = e.target.value;
+                    if (value === '') return;
+                    moveFace(face, Number(value));
+                  }}
+                >
+                  <option value="">assign…</option>
+                  {subjects.map(s => (
+                    <option key={s.id} value={s.id}>
+                      {nameFor(s.id)}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  aria-label={`Exclude ${label} from the reference sets`}
+                  title="Exclude this image (all its faces) from the reference sets — reversible via the References section checkbox"
+                  className={classNames(controlClass, 'shrink-0 px-1 py-0.5 text-[10px]')}
+                  onClick={() => excludeFace(face)}
+                >
+                  exclude
+                </button>
+              </li>
+            );
+          })}
         </ul>
       </div>
     ) : null;
 
-  if (confirmed) {
+  const notes =
+    proposal && proposal.notes.length > 0 ? (
+      proposal.notes.length <= 4 ? (
+        <ul className="list-disc space-y-0.5 pl-4 text-[10px] text-gray-500 dark:text-gray-400">
+          {proposal.notes.map((note, i) => (
+            <li key={i}>{note}</li>
+          ))}
+        </ul>
+      ) : (
+        <details className="text-[10px] text-gray-500 dark:text-gray-400">
+          <summary className="cursor-pointer select-none">{proposal.notes.length} proposal notes</summary>
+          <ul className="mt-0.5 list-disc space-y-0.5 pl-4">
+            {proposal.notes.map((note, i) => (
+              <li key={i}>{note}</li>
+            ))}
+          </ul>
+        </details>
+      )
+    ) : null;
+
+  if (confirmed && !editing) {
     return (
       <div className="space-y-2 rounded border border-gray-300 p-2 dark:border-gray-600">
         <div className="flex items-center gap-2">
@@ -135,14 +297,23 @@ function SubjectsSection({ identity }: { identity: IdentityEvalApi }) {
                     : 'bg-white text-gray-700 hover:bg-gray-100 dark:bg-gray-900 dark:text-gray-300 dark:hover:bg-gray-800',
                 )}
               >
-                {s.name || `Subject ${s.id}`}
+                {nameFor(s.id)}
               </button>
             ))}
           </div>
-          <span className="ml-auto text-[10px] text-gray-500 dark:text-gray-400">
-            scores, checkpoints and leakage are per subject
-          </span>
+          <button
+            type="button"
+            className={classNames(controlClass, 'ml-auto shrink-0 px-1.5 py-0.5 text-[10px]')}
+            title="Re-open the confirmation view to move faces or rename subjects (re-runs discovery)"
+            onClick={() => {
+              setEditing(true);
+              void identity.loadRefs(true);
+            }}
+          >
+            Edit subjects
+          </button>
         </div>
+        <div className="text-[10px] text-gray-500 dark:text-gray-400">scores, checkpoints and leakage are per subject</div>
         {queue}
       </div>
     );
@@ -150,44 +321,39 @@ function SubjectsSection({ identity }: { identity: IdentityEvalApi }) {
 
   if (!proposal) return null;
 
+  const assignedCount = faces.length - reviewFaces.length;
   return (
     <div className="space-y-2 rounded border border-gray-300 p-2 dark:border-gray-600">
       <div className="flex items-center gap-2">
         <span className="text-xs font-semibold">Subjects</span>
         <span className="text-[10px] text-gray-500 dark:text-gray-400">
-          {proposal.subjects.length} proposed · {proposal.counts.anchors ?? 0} anchored · {reviewFaces.length} need review
+          {subjects.length} proposed · {proposal.counts.anchors ?? 0} anchored · {assignedCount} assigned · {reviewFaces.length} need review
         </span>
       </div>
-      {proposal.subjects.map(s => (
-        <label key={s.id} className="flex items-center gap-2 text-xs">
-          <span className="w-28 shrink-0 text-gray-600 dark:text-gray-300">
-            Subject {s.id} <span className="text-[10px] text-gray-400">({s.anchor_count ?? 0} refs)</span>
-          </span>
-          <input
-            value={names[s.id] ?? s.name ?? ''}
-            onChange={e => setNames(prev => ({ ...prev, [s.id]: e.target.value }))}
-            placeholder="name (optional)"
-            className={classNames(controlClass, 'flex-1')}
-          />
-        </label>
-      ))}
+      {subjects.map(s => subjectGroup(s, faces.filter(({ effective }) => effective.subject === s.id)))}
       {queue}
-      {proposal.notes.length > 0 && (
-        <ul className="list-disc space-y-0.5 pl-4 text-[10px] text-gray-500 dark:text-gray-400">
-          {proposal.notes.slice(0, 4).map((note, i) => (
-            <li key={i}>{note}</li>
-          ))}
-        </ul>
-      )}
-      <button
-        type="button"
-        className={classNames(controlClass, 'px-2 py-1 text-xs')}
-        onClick={() => void identity.confirmSubjects(names)}
-      >
-        Confirm {proposal.subjects.length} subjects
-      </button>
+      {notes}
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          className={classNames(controlClass, 'px-2 py-1 text-xs')}
+          disabled={identity.loading}
+          onClick={() => {
+            void identity.confirmSubjects(names).then(() => setEditing(false));
+          }}
+        >
+          {confirmed ? 'Save & finish editing' : `Confirm ${subjects.length} subjects`}
+        </button>
+        {confirmed && (
+          <button type="button" className={classNames(controlClass, 'px-2 py-1 text-xs')} onClick={() => setEditing(false)}>
+            Cancel
+          </button>
+        )}
+      </div>
       <div className="text-[10px] text-gray-500 dark:text-gray-400">
-        Confirmation activates per-subject scoring; re-run Evaluate afterwards. Unassigned faces stay out of the reference sets.
+        {confirmed
+          ? 'Face moves save immediately; names save with “Save & finish”. Re-run Evaluate afterwards to score the corrected partition.'
+          : 'Confirmation activates per-subject scoring; re-run Evaluate afterwards. Unassigned faces stay out of the reference sets.'}
       </div>
     </div>
   );
@@ -377,31 +543,60 @@ export default function IdentityEvalPanel({ job, identity, samplePaths, onClose,
     identity.saveSelection(src === 'external' ? { externalRefs: update } : { trainingRefs: update });
   };
 
-  // Phase 2e: subject-face picks + twin marks per generated sample
+  // Phase 2e: subject-face picks + twin marks per generated sample.
+  // Multi-subject: picks and absent marks carry the active subject's scope so
+  // "Alice is absent" stays distinct from "nobody is"; single-subject jobs
+  // send no scope field (byte-identical payloads). Twin marks are inherited
+  // only within the same scope -- a pick scoped to another subject is a
+  // different decision.
   const samplePicks = selection?.sample_picks;
+  const subjectScope = identity.subject; // active subject, null outside subjects mode
   const handleSaveSamplePick = (sample: IdentitySampleResult, faceIndex: number | null) => {
     const existing = samplePicks?.[sample.filename];
-    const marks = faceIndex == null ? [] : (existing?.twin_confirmed ?? []).filter(i => i !== faceIndex);
+    const sameScope = (existing?.subject ?? null) === (subjectScope ?? null);
+    const marks = faceIndex == null ? [] : (sameScope ? existing?.twin_confirmed ?? [] : []).filter(i => i !== faceIndex);
     identity.saveSelection({
-      samplePicks: { [sample.filename]: { face_index: faceIndex, ...(marks.length > 0 ? { twin_confirmed: marks } : {}) } },
+      samplePicks: {
+        [sample.filename]: {
+          face_index: faceIndex,
+          ...(subjectScope != null ? { subject: subjectScope } : {}),
+          ...(marks.length > 0 ? { twin_confirmed: marks } : {}),
+        },
+      },
     });
   };
   const handleToggleTwin = (sample: IdentitySampleResult, faceIndex: number) => {
     const existing = samplePicks?.[sample.filename];
-    if (existing?.face_index == null) return; // a twin mark needs a subject first
-    const marks = new Set(existing.twin_confirmed ?? []);
+    // the subject face in the current view: a stored pick that applies under
+    // the active scope, else the subject-view assignment marker (the
+    // assignment acts as the default pick in subjects mode)
+    const stored = samplePickFor(sample, samplePicks, subjectScope);
+    const baseFace = stored?.face_index ?? (sample.picked_subject === true ? sample.subject_face_index ?? null : null);
+    if (baseFace == null) return; // a twin mark needs a subject first
+    const sameScope = (existing?.subject ?? null) === (subjectScope ?? null);
+    const marks = new Set(sameScope ? existing?.twin_confirmed ?? [] : []);
     if (marks.has(faceIndex)) marks.delete(faceIndex);
     else marks.add(faceIndex);
     const sorted = [...marks].sort((a, b) => a - b);
     identity.saveSelection({
-      samplePicks: { [sample.filename]: { face_index: existing.face_index, ...(sorted.length > 0 ? { twin_confirmed: sorted } : {}) } },
+      samplePicks: {
+        [sample.filename]: {
+          face_index: baseFace,
+          ...(subjectScope != null ? { subject: subjectScope } : {}),
+          ...(sorted.length > 0 ? { twin_confirmed: sorted } : {}),
+        },
+      },
     });
   };
   // "the subject is not in this picture" — replaces any face pick; un-marking
   // returns the sample to pending (face_index null), never to a stale pick
   const handleMarkAbsent = (sample: IdentitySampleResult, absent: boolean) => {
     identity.saveSelection({
-      samplePicks: { [sample.filename]: absent ? { subject_absent: true } : { face_index: null } },
+      samplePicks: {
+        [sample.filename]: absent
+          ? { subject_absent: true, ...(subjectScope != null ? { subject: subjectScope } : {}) }
+          : { face_index: null, ...(subjectScope != null ? { subject: subjectScope } : {}) },
+      },
     });
   };
 
@@ -447,7 +642,16 @@ export default function IdentityEvalPanel({ job, identity, samplePaths, onClose,
   const deviceRequested = results?.device?.requested ?? null;
   const deviceWarnings = [...(results?.device?.warnings ?? []), ...(results?.warnings ?? [])];
   const unpickedMulti = results?.samples.filter(sample => sample.status === 'ambiguous').length ?? 0;
-  const absentMarks = Object.values(samplePicks ?? {}).filter(pick => pick?.subject_absent).length;
+  // absent marks that apply to the active subject's view (unscoped marks
+  // apply to every view; scoped marks only to their own subject)
+  const absentMarks = Object.values(samplePicks ?? {}).filter(pick => {
+    if (!pick?.subject_absent) return false;
+    if (subjectScope == null) return true;
+    const scope = pick.subject ?? null;
+    return scope === null || scope === subjectScope;
+  }).length;
+  // confirmed subjects whose results predate the confirmation (pooled v4)
+  const staleSubjects = subjectsResultsStale(identity.subjectsConfirmed, results);
   const hint = nextStepHint({
     running,
     refsLoading: loading,
@@ -457,10 +661,13 @@ export default function IdentityEvalPanel({ job, identity, samplePaths, onClose,
     unpickedMulti,
     absentMarks,
     hasReport: report != null,
+    subjectsProposalPending: !identity.subjectsConfirmed && (identity.subjectsProposal?.subjects.length ?? 0) >= 2,
+    subjectsStale: staleSubjects,
   });
   const refsGroup = useRef<HTMLDetailsElement | null>(null);
   const samplesGroup = useRef<HTMLDetailsElement | null>(null);
   const checkpointsGroup = useRef<HTMLDetailsElement | null>(null);
+  const subjectsGroup = useRef<HTMLDivElement | null>(null);
   const scrollTo = (target: HTMLDetailsElement | null) => {
     if (!target) return;
     target.open = true;
@@ -473,6 +680,9 @@ export default function IdentityEvalPanel({ job, identity, samplePaths, onClose,
         break;
       case 'run':
         handleRun();
+        break;
+      case 'subjects':
+        subjectsGroup.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
         break;
       case 'picks':
       case 'absent':
@@ -692,9 +902,18 @@ export default function IdentityEvalPanel({ job, identity, samplePaths, onClose,
           )}
         </div>
 
-        {/* multi-subject: proposal confirmation + subject selector (minimal) */}
+        {/* multi-subject: proposal confirmation + subject selector */}
         {(identity.subjectsProposal || identity.subjectsConfirmed) && (
-          <SubjectsSection identity={identity} />
+          <div ref={subjectsGroup}>
+            <SubjectsSection identity={identity} />
+          </div>
+        )}
+
+        {/* confirmed subjects with pre-confirmation (pooled) results */}
+        {staleSubjects && (
+          <div className="rounded border border-amber-400/50 bg-amber-500/[0.07] px-2 py-1.5 text-[11px] text-amber-700 dark:border-amber-500/40 dark:text-amber-300">
+            Subjects are confirmed, but the scored results predate the confirmation — re-run Evaluate to score per subject.
+          </div>
         )}
 
         {/* one instruction at a time: what this panel needs from you next */}
@@ -715,7 +934,9 @@ export default function IdentityEvalPanel({ job, identity, samplePaths, onClose,
                   ? 'Run'
                   : hint.action === 'report'
                     ? 'Recompute'
-                    : 'Open'}
+                    : hint.action === 'subjects'
+                      ? 'Review'
+                      : 'Open'}
             </button>
           )}
         </div>
@@ -818,6 +1039,8 @@ export default function IdentityEvalPanel({ job, identity, samplePaths, onClose,
                   externalRefs={externalImages}
                   results={results}
                   source={activeSource}
+                  subjectScope={subjectScope}
+                  subjectLabel={identity.subjectLabel}
                   onSavePick={handleSaveSamplePick}
                   onMarkAbsent={handleMarkAbsent}
                   onToggleTwin={handleToggleTwin}
@@ -828,6 +1051,8 @@ export default function IdentityEvalPanel({ job, identity, samplePaths, onClose,
                   picks={samplePicks}
                   results={results}
                   source={activeSource}
+                  subjectScope={subjectScope}
+                  subjectLabel={identity.subjectLabel}
                   onMarkAbsent={handleMarkAbsent}
                   onOpenSample={onOpenSample}
                 />
@@ -857,6 +1082,9 @@ export default function IdentityEvalPanel({ job, identity, samplePaths, onClose,
                 onFilterStep={onFilterStep}
                 storageKey={job.id}
                 onDirtyChange={setTagsDirty}
+                subjects={identity.subjectsConfirmed ? identity.confirmedSubjects : []}
+                activeSubject={identity.subject}
+                onSubjectChange={identity.setSubject}
               />
             )}
 
