@@ -3,17 +3,29 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  absentMarkCount,
+  absentMarkEntry,
+  facePickEntry,
   absentPickFor,
   effectiveFaceSubject,
+  mergeRefEntry,
+  mergeSelection,
   nextStepHint,
   resolveSamplePicks,
   samplePickFor,
   sanitizeSamplePicks,
+  subjectDisplayName,
+  subjectFaceOf,
+  subjectName,
   subjectView,
   subjectsResultsStale,
+  twinPickFor,
+  twinToggleEntry,
   type IdentityResults,
   type IdentityResultsV5,
+  type IdentityRefEntry,
   type IdentitySamplePick,
+  type IdentitySampleResult,
   type IdentitySampleResultV5,
   type IdentitySelection,
 } from '../src/utils/identityEval';
@@ -296,4 +308,151 @@ test('sanitizeSamplePicks keeps the subject scope like the refs route', () => {
   assert.deepEqual(cleaned['unscoped.jpg'], { face_index: 0, subject: null });
   // out-of-range subject ids are dropped, the rest of the entry survives
   assert.deepEqual(cleaned['bad.jpg'], { face_index: 0 });
+});
+
+// -------------------------------------------------- polish follow-ups (review)
+
+const mkSample = (over: Partial<IdentitySampleResult>): IdentitySampleResult =>
+  ({
+    filename: 's.jpg',
+    path: 'x/s.jpg',
+    media: 'image',
+    status: 'ambiguous',
+    step: 100,
+    prompt_idx: 0,
+    faces: [],
+    ...over,
+  }) as unknown as IdentitySampleResult;
+
+test('subjectFaceOf separates an explicit pick from the assignment marker', () => {
+  const assigned = mkSample({ status: 'evaluated', picked_subject: true, subject_face_index: 1 });
+  // the assignment is the default pick -- but it is not a pick
+  assert.deepEqual(subjectFaceOf(assigned, {}, 0), { index: 1, source: 'assignment' });
+  // an explicit pick in scope wins and is un-pickable
+  const picked = mkSample({ faces: [{ index: 0, bbox: [0, 0, 1, 1], det_score: 0.9 }] as never });
+  assert.deepEqual(subjectFaceOf(picked, { 's.jpg': { face_index: 0, subject: 0 } }, 0), { index: 0, source: 'pick' });
+  // a pick scoped to another subject does not apply; the assignment still does
+  const both = mkSample({ status: 'evaluated', faces: [{ index: 0, bbox: [0, 0, 1, 1], det_score: 0.9 }] as never, picked_subject: true, subject_face_index: 0 });
+  assert.deepEqual(subjectFaceOf(both, { 's.jpg': { face_index: 1, subject: 1 } }, 0), { index: 0, source: 'assignment' });
+  // no pick, no assignment: needs one
+  assert.deepEqual(subjectFaceOf(mkSample({ status: 'evaluated' }), {}, 0), { index: null, source: null });
+});
+
+test('twinPickFor renders marks on a subject-resolved (evaluated) sample', () => {
+  // the regression: samplePickFor is status-gated, so the twin toggle saved a
+  // mark the UI could never show on a subject-assigned sample
+  const assigned = mkSample({ status: 'evaluated', picked_subject: true, subject_face_index: 0 });
+  const picks = { 's.jpg': { face_index: 0, subject: 0, twin_confirmed: [1] } };
+  assert.equal(samplePickFor(assigned, picks, 0), null);
+  const twinPick = twinPickFor(assigned, picks, 0);
+  assert.deepEqual(twinPick?.twin_confirmed, [1]);
+  // scope still applies: another subject's marks never render here
+  assert.equal(twinPickFor(assigned, { 's.jpg': { face_index: 0, subject: 1, twin_confirmed: [1] } }, 0), null);
+  // unscoped (legacy) marks apply everywhere
+  assert.deepEqual(twinPickFor(assigned, { 's.jpg': { face_index: 0, twin_confirmed: [1] } }, 0)?.twin_confirmed, [1]);
+  assert.equal(twinPickFor(assigned, null, 0), null);
+});
+
+test('absentMarkCount applies the same scope rule as absentPickFor', () => {
+  const picks: Record<string, IdentitySamplePick> = {
+    'a.jpg': { subject_absent: true, subject: 0 },
+    'b.jpg': { subject_absent: true, subject: 1 },
+    'c.jpg': { subject_absent: true },
+    'd.jpg': { face_index: 0, subject: 0 },
+  };
+  assert.equal(absentMarkCount(picks, 0), 2); // a + the unscoped c
+  assert.equal(absentMarkCount(picks, 1), 2); // b + c
+  assert.equal(absentMarkCount(picks, null), 3); // every mark, single-subject view
+  assert.equal(absentMarkCount({}, 0), 0);
+});
+
+test('subject names fall back to the subject id, over both lists', () => {
+  const proposal = [{ id: 0, name: null }, { id: 1, name: ' Alice ' }];
+  const confirmed = [{ id: 0, name: 'Bob' }];
+  assert.equal(subjectName(proposal, 1), 'Alice');
+  assert.equal(subjectName(proposal, 0), null);
+  // a nameless proposal entry must not shadow the confirmed name: callers
+  // chain the two lists (the panel's nameFor does exactly this)
+  assert.equal(subjectName(proposal, 0) ?? subjectName(confirmed, 0), 'Bob');
+  assert.equal(subjectDisplayName(proposal, 0), 'Subject 0');
+  assert.equal(subjectDisplayName(proposal, null), null);
+});
+
+test('mergeRefEntry carries a confirmed face_subjects override through an unrelated edit', () => {
+  // the regression: the refs route replaces entries wholesale per key, so a
+  // fresh {excluded} object used to drop the confirmed correction
+  const existing: IdentityRefEntry = { excluded: false, face_index: 0, face_subjects: { 0: 1, 2: 0 } };
+  assert.deepEqual(mergeRefEntry(existing, { excluded: true }), {
+    excluded: true,
+    face_index: 0,
+    face_subjects: { 0: 1, 2: 0 },
+  });
+  // a named field is replaced, not merged
+  assert.deepEqual(mergeRefEntry(existing, { face_index: 2 }).face_subjects, { 0: 1, 2: 0 });
+  assert.equal(mergeRefEntry(existing, { face_index: 2 }).face_index, 2);
+  // face_subjects is replaced when the patch carries one (that is how a
+  // correction is removed); an empty map still clears it
+  assert.deepEqual(mergeRefEntry(existing, { face_subjects: { 2: 0 } }).face_subjects, { 2: 0 });
+  assert.deepEqual(mergeRefEntry(existing, { face_subjects: {} }).face_subjects, {});
+  // undefined values never erase a field
+  assert.deepEqual(mergeRefEntry(existing, { excluded: undefined }).excluded, false);
+  assert.deepEqual(mergeRefEntry(undefined, { excluded: true }), { excluded: true });
+});
+
+test('mergeSelection keeps the confirmed subjects through every kind of edit', () => {
+  const prev: IdentitySelection = {
+    version: 1,
+    training_refs: { a: { excluded: true } },
+    external_refs: { x: { face_index: 1 } },
+    sample_picks: { 's.png': { face_index: 0 } },
+    subjects: { confirmed: true, subjects: [{ id: 0, name: 'Alice' }, { id: 1, name: 'Bob' }] },
+  };
+  assert.deepEqual(mergeSelection(prev, { trainingRefs: { b: { face_subjects: { 0: 1 } } } }), {
+    ...prev,
+    training_refs: { a: { excluded: true }, b: { face_subjects: { 0: 1 } } },
+  });
+  assert.deepEqual(mergeSelection(prev, { externalRefs: { x: { excluded: true } } }), {
+    ...prev,
+    external_refs: { x: { excluded: true } },
+  });
+  assert.deepEqual(mergeSelection(prev, { samplePicks: { 't.png': { face_index: 2 } } }), {
+    ...prev,
+    sample_picks: { 's.png': { face_index: 0 }, 't.png': { face_index: 2 } },
+  });
+});
+
+test('mergeSelection stores an emptied face_subjects map so a reset sticks', () => {
+  const prev: IdentitySelection = { version: 1, training_refs: { a: { face_subjects: { 0: 1 } } }, external_refs: {} };
+  assert.deepEqual(mergeSelection(prev, { trainingRefs: { a: { face_subjects: {} } } }).training_refs.a, { face_subjects: {} });
+  // a map with only invalid entries is garbage, not a reset
+  assert.deepEqual(mergeSelection(prev, { trainingRefs: { a: { face_subjects: { 0: 99 } } } }).training_refs.a, prev.training_refs.a);
+});
+
+test('twinPickFor ignores an unscoped pick on another subject\'s face', () => {
+  const s = mkSample({ faces: [{ index: 0, subject: 1 }, { index: 1, subject: 0 }] as never });
+  const picks = { 's.jpg': { face_index: 0, twin_confirmed: [1] } };
+  assert.equal(twinPickFor(s, picks, 0), null);
+  assert.deepEqual(twinPickFor(s, picks, 1)?.twin_confirmed, [1]);
+});
+
+test('pick entries carry the active subject and never borrow another subject\'s marks', () => {
+  const s = mkSample({ faces: [{ index: 0, subject: 0 }, { index: 1, subject: 1 }, { index: 2, subject: null }] as never });
+  assert.deepEqual(absentMarkEntry(0, true), { subject_absent: true, subject: 0 });
+  assert.deepEqual(absentMarkEntry(0, false), { face_index: null, subject: 0 });
+  // single-subject jobs send no scope field
+  assert.deepEqual(absentMarkEntry(null, true), { subject_absent: true });
+  assert.deepEqual(facePickEntry(s, {}, null, 1), { face_index: 1 });
+
+  const picks = { 's.jpg': { face_index: 0, subject: 0, twin_confirmed: [1, 2] } };
+  assert.deepEqual(facePickEntry(s, picks, 0, 1), { face_index: 1, subject: 0, twin_confirmed: [2] });
+  assert.deepEqual(facePickEntry(s, picks, 1, 1), { face_index: 1, subject: 1 });
+  assert.deepEqual(facePickEntry(s, picks, 0, null), { face_index: null, subject: 0 });
+
+  assert.deepEqual(twinToggleEntry(s, picks, 0, 2), { face_index: 0, subject: 0, twin_confirmed: [1] });
+  assert.equal(twinToggleEntry(s, picks, 1, 2), null); // no subject face in Bob's view
+  // a shown unscoped mark is removed by the first click
+  assert.deepEqual(twinToggleEntry(s, { 's.jpg': { face_index: 0, twin_confirmed: [2] } }, 0, 2), { face_index: 0, subject: 0 });
+  // the partition's assignment is the base face when nothing was picked
+  const assigned = mkSample({ status: 'evaluated', picked_subject: true, subject_face_index: 1 });
+  assert.deepEqual(twinToggleEntry(assigned, {}, 1, 0), { face_index: 1, subject: 1, twin_confirmed: [0] });
 });

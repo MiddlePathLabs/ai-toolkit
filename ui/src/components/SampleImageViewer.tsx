@@ -18,11 +18,18 @@ import SampleMetadataOverlay from './SampleMetadataOverlay';
 import type { SampleRow } from '@/utils/sampleImages';
 import { groundedEditableBoxes, parseGroundedCaption } from '@/helpers/groundedCaption';
 import type { IdentityEvalApi } from '@/hooks/useIdentityEval';
+import { pickWording } from './IdentityPanelSections';
 import {
+  absentMarkEntry,
   absentPickFor,
   classifyFaceLevel,
-  samplePickFor,
+  facePickEntry,
+  subjectFaceOf,
+  twinMarked,
+  twinPickFor,
+  twinToggleEntry,
   type IdentityFace,
+  type IdentitySamplePick,
   type IdentitySampleResult,
   type IdentitySource,
 } from '@/utils/identityEval';
@@ -47,7 +54,7 @@ interface Props {
 // the two decisions that used to exist only in the side panel. The panel tells
 // you to judge duplicates here, so the numbers have to come along.
 function IdentityStrip({
-  sample,
+  sample: resolvedSample,
   identity,
   source,
 }: {
@@ -56,26 +63,23 @@ function IdentityStrip({
   source: IdentitySource | 'combined';
 }) {
   const picks = identity.selection?.sample_picks;
-  const pick = samplePickFor(sample, picks);
-  const absent = absentPickFor(sample, picks) !== null;
-  const twins = new Set(pick?.twin_confirmed ?? []);
+  const subjectScope = identity.subject; // active subject, null outside subjects mode
+  const w = pickWording(identity.subjectLabel);
+  // The viewer is handed the resolved sample (picks already applied, so its
+  // status is no longer 'ambiguous'); the pick helpers read the unresolved one.
+  const sample = identity.results?.samples.find(s => s.filename === resolvedSample.filename) ?? resolvedSample;
+  const absent = absentPickFor(sample, picks, subjectScope) !== null;
+  const subjectFace = subjectFaceOf(sample, picks, subjectScope);
+  const subject = absent ? null : subjectFace.index;
+  // a face the subject partition resolved is not a pick, so it has no un-pick
+  const assignedNotPicked = !absent && subjectFace.source === 'assignment';
+  const twinPick = twinPickFor(sample, picks, subjectScope);
   const loo = (model: 'arcface' | 'sface') => identity.results?.refsets?.[source]?.loo?.[model] ?? null;
-  const subject = absent ? null : (pick?.face_index ?? null);
-  const markSubject = (faceIndex: number) =>
-    void identity.saveSelection({ samplePicks: { [sample.filename]: { face_index: faceIndex } } });
-  const markAbsent = (next: boolean) =>
-    void identity.saveSelection({
-      samplePicks: { [sample.filename]: next ? { subject_absent: true } : { face_index: null } },
-    });
+  const savePick = (entry: IdentitySamplePick) =>
+    void identity.saveSelection({ samplePicks: { [sample.filename]: entry } });
   const toggleTwin = (faceIndex: number) => {
-    if (subject == null) return;
-    const marks = new Set(twins);
-    if (marks.has(faceIndex)) marks.delete(faceIndex);
-    else marks.add(faceIndex);
-    const sorted = [...marks].sort((a, b) => a - b);
-    void identity.saveSelection({
-      samplePicks: { [sample.filename]: { face_index: subject, ...(sorted.length > 0 ? { twin_confirmed: sorted } : {}) } },
-    });
+    const entry = twinToggleEntry(sample, picks, subjectScope, faceIndex);
+    if (entry) savePick(entry);
   };
   const faceBits = (face: IdentityFace) =>
     (['arcface', 'sface'] as const)
@@ -92,18 +96,24 @@ function IdentityStrip({
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 bg-gray-950 px-4 py-1.5 text-[11px] text-gray-300">
       <span className="rounded border border-gray-600 px-1.5 py-0.5 text-gray-200">
-        identity: {absent ? 'no subject (you marked it)' : sample.status}
+        identity{identity.subjectLabel ? ` (${identity.subjectLabel})` : ''}:{' '}
+        {absent ? `${w.absentChip} (you marked it)` : resolvedSample.status}
       </span>
       {sample.faces.length === 0 && <span className="text-gray-500">no face detected</span>}
       {sample.faces.map(face => {
         const isSubject = subject === face.index;
+        const twin = twinMarked(twinPick, face.index);
         return (
           <span key={face.index} className="flex items-center gap-1">
             <button
               type="button"
-              onClick={() => markSubject(face.index)}
+              disabled={isSubject && assignedNotPicked}
+              onClick={() => savePick(facePickEntry(sample, picks, subjectScope, isSubject ? null : face.index))}
               aria-pressed={isSubject}
-              aria-label={isSubject ? `Face ${face.index + 1} is the subject — click to un-pick` : `Make face ${face.index + 1} the subject`}
+              aria-label={
+                isSubject ? w.subjectFaceAria(face.index, assignedNotPicked) : w.pickFaceAria(face.index, sample.filename)
+              }
+              title={isSubject ? w.subjectFaceTitle(assignedNotPicked) : undefined}
               className={classNames(
                 'rounded border px-1.5 py-0.5',
                 isSubject ? 'border-blue-400 bg-blue-500/20 text-blue-200' : 'border-gray-600 hover:bg-gray-800',
@@ -112,21 +122,21 @@ function IdentityStrip({
               Face {face.index + 1}
             </button>
             <span className="tabular-nums">{faceBits(face)}</span>
-            {isSubject && <span className="text-blue-300">subject</span>}
+            {isSubject && <span className="text-blue-300">{identity.subjectLabel ?? 'subject'}</span>}
             {!isSubject && subject != null && (
               <button
                 type="button"
                 onClick={() => toggleTwin(face.index)}
-                aria-pressed={twins.has(face.index)}
+                aria-pressed={twin}
                 title="your own mark — the tool never asserts a twin"
                 className={classNames(
                   'rounded border px-1.5 py-0.5',
-                  twins.has(face.index)
+                  twin
                     ? 'border-purple-400/70 bg-purple-500/10 text-purple-200'
                     : 'border-gray-600 text-gray-300 hover:bg-gray-800',
                 )}
               >
-                {twins.has(face.index) ? 'your twin mark' : 'mark twin'}
+                {twin ? 'your twin mark' : 'mark twin'}
               </button>
             )}
           </span>
@@ -134,14 +144,15 @@ function IdentityStrip({
       })}
       <button
         type="button"
-        onClick={() => markAbsent(!absent)}
+        onClick={() => savePick(absentMarkEntry(subjectScope, !absent))}
+        title={w.absentToggleTitle(absent)}
         aria-pressed={absent}
         className={classNames(
           'rounded border px-1.5 py-0.5',
           absent ? 'border-sky-400/70 bg-sky-500/10 text-sky-200' : 'border-gray-600 text-gray-300 hover:bg-gray-800',
         )}
       >
-        {absent ? 'marked: no one is the subject' : 'No one is the subject'}
+        {w.absentToggleLabel(absent)}
       </button>
       <span className="text-gray-500">judge duplicates here, at full resolution — the panel crops are for orientation</span>
     </div>

@@ -467,14 +467,24 @@ confirms a proposal.
   shows **all** proposed assignments as face-crop grids grouped by subject
   (a lookalike false-accept auto-assigns with high confidence and would slip
   through a review-queue-only UI), with per-model confidence-margin chips
-  (informative, not a filter) and a move dropdown on every face; the review
-  queue keeps its assign dropdown and gains face crops plus an image-level
-  exclude action. Confirmed mode offers an "Edit subjects" flow that re-runs
-  discovery so the proposal regenerates with the overrides marked confirmed;
-  until then the panel merges `face_subjects` overrides client-side, the same
-  merge the worker applies at refset-build time. Sample picks and absent
+  (informative, not a filter) and a move dropdown on every face (a moved face
+  can also be reset to the proposal's own assignment); the review queue keeps
+  its assign dropdown and gains face crops plus an image-level exclude action,
+  and every reference edit merges the entry it changes, so an exclusion or a
+  face pick never drops that image's `face_subjects` overrides. Confirmed mode
+  offers an "Edit subjects" flow that re-runs discovery so the proposal
+  regenerates with the overrides marked confirmed; until then the panel merges
+  `face_subjects` overrides client-side, the same merge the worker applies at
+  refset-build time, and confirming always saves the partition the view is
+  showing (a re-discovery that no longer proposes a confirmed subject asks before
+  replacing the partition). An assignment is the *default* pick, not a pick: the face
+  keeps its ring but cannot be un-picked — "mark Alice absent" is that
+  statement — while a face you picked yourself can. Sample picks and absent
   marks carry the active subject's scope (shown in the pick UI, e.g. "mark
-  Alice absent"); on video samples a pick still addresses the representative
+  Alice absent"), so one sample holds one decision per filename: correcting a
+  sample for another subject replaces the first subject's pick or mark. Twin
+  marks render on assigned samples too (they are read from the entry, not from
+  a resolved pick); on video samples a pick still addresses the representative
   frame's faces — the scope selects *which subject* the pick answers for,
   not which frame, so no special video wording is needed. Sample cards carry
   a subject chip on the score overlay, the checkpoint section has a subject

@@ -10,6 +10,7 @@ import classNames from 'classnames';
 import { LuLoader, LuRefreshCw } from 'react-icons/lu';
 import IdentityRetentionGraph from './IdentityRetentionGraph';
 import usePersistentState from '@/hooks/usePersistentState';
+import { subjectDisplayName } from '@/utils/identityEval';
 import {
   CATEGORY_PRESETS,
   categoryBestMedian,
@@ -392,7 +393,7 @@ export default function IdentityCheckpointSection({
           >
             {subjects.map(s => (
               <option key={s.id} value={s.id}>
-                {s.name || `Subject ${s.id}`}
+                {subjectDisplayName(subjects, s.id)}
               </option>
             ))}
           </select>

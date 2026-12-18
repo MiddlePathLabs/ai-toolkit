@@ -257,12 +257,162 @@ export function subjectView(
   } as IdentityResults;
 }
 
-// Multi-subject: the effective assignment of one proposal face after applying
-// the selection's face_subjects overrides -- the same merge the worker applies
-// at refset-build time (runner._subject_assignment_lookup), so edits made after
-// the last discovery still win without a re-run. `excluded` reads the
-// image-level exclusion so the panel can hide faces excluded since the
-// proposal was written (the proposal only regenerates on discovery).
+// Multi-subject: the subject face of one sample in the current view. An
+// explicit pick that applies under the active scope wins; otherwise the
+// per-subject view's assignment marker is the default pick (subjects mode
+// resolves a one-face assignment to 'evaluated', so it is not a pick and
+// cannot be un-picked -- `source` is what the pick UI must branch on).
+export interface SubjectFaceState {
+  index: number | null;
+  source: 'pick' | 'assignment' | null;
+}
+
+export function subjectFaceOf(
+  sample: IdentitySampleResult,
+  picks: Record<string, IdentitySamplePick> | null | undefined,
+  subjectId?: number | null,
+): SubjectFaceState {
+  const pick = samplePickFor(sample, picks, subjectId);
+  if (pick?.face_index != null) return { index: pick.face_index, source: 'pick' };
+  if (sample.picked_subject === true && sample.subject_face_index != null) {
+    return { index: sample.subject_face_index, source: 'assignment' };
+  }
+  return { index: null, source: null };
+}
+
+// The selection entry that carries a sample's user twin marks in this view.
+// Unlike samplePickFor this does not require an 'ambiguous' status: subjects
+// mode resolves an assignment to 'evaluated', and the marks must still render
+// there (Python's _twin_marked reads the same raw entry), otherwise the twin
+// toggle saves a mark the UI never shows. A mark scoped to another subject
+// does not apply, and neither do the marks of an unscoped pick whose face is
+// assigned to another subject (valid_pick's rule: they are that face's twins).
+export function twinPickFor(
+  sample: IdentitySampleResult,
+  picks: Record<string, IdentitySamplePick> | null | undefined,
+  subjectId?: number | null,
+): IdentitySamplePick | null {
+  const pick = picks?.[sample.filename];
+  if (!pick) return null;
+  if (subjectId != null) {
+    const scope = pick.subject ?? null;
+    if (scope !== null && scope !== subjectId) return null;
+    if (scope === null && pick.face_index != null) {
+      const faceSubject = sample.faces[pick.face_index]?.subject ?? null;
+      if (faceSubject !== null && faceSubject !== subjectId) return null;
+    }
+  }
+  return pick;
+}
+
+// The entries the pick UIs save (side panel and full-resolution viewer), in
+// one place so both carry the active subject's scope: "Alice is absent" stays
+// distinct from "nobody is". Outside subjects mode no scope field is sent.
+const pickScope = (subjectId?: number | null): { subject?: number } => (subjectId != null ? { subject: subjectId } : {});
+
+// Pick a face, or un-pick with null. Twin marks are inherited only within the
+// same scope: a pick scoped to another subject is a different decision.
+export function facePickEntry(
+  sample: IdentitySampleResult,
+  picks: Record<string, IdentitySamplePick> | null | undefined,
+  subjectId: number | null | undefined,
+  faceIndex: number | null,
+): IdentitySamplePick {
+  const existing = picks?.[sample.filename];
+  const sameScope = (existing?.subject ?? null) === (subjectId ?? null);
+  const marks = faceIndex == null || !sameScope ? [] : (existing?.twin_confirmed ?? []).filter(i => i !== faceIndex);
+  return { face_index: faceIndex, ...pickScope(subjectId), ...(marks.length > 0 ? { twin_confirmed: marks } : {}) };
+}
+
+// Toggle a twin mark; null when the sample has no subject face to be a twin
+// of. Starts from the marks the view renders, so a click on a shown mark
+// always removes it.
+export function twinToggleEntry(
+  sample: IdentitySampleResult,
+  picks: Record<string, IdentitySamplePick> | null | undefined,
+  subjectId: number | null | undefined,
+  faceIndex: number,
+): IdentitySamplePick | null {
+  const baseFace = subjectFaceOf(sample, picks, subjectId).index;
+  if (baseFace == null) return null;
+  const marks = new Set(twinPickFor(sample, picks, subjectId)?.twin_confirmed ?? []);
+  if (marks.has(faceIndex)) marks.delete(faceIndex);
+  else marks.add(faceIndex);
+  const sorted = [...marks].sort((a, b) => a - b);
+  return { face_index: baseFace, ...pickScope(subjectId), ...(sorted.length > 0 ? { twin_confirmed: sorted } : {}) };
+}
+
+// "The subject is not in this picture" replaces any face pick; un-marking
+// returns the sample to pending (face_index null), never to a stale pick.
+export function absentMarkEntry(subjectId: number | null | undefined, absent: boolean): IdentitySamplePick {
+  return absent ? { subject_absent: true, ...pickScope(subjectId) } : { face_index: null, ...pickScope(subjectId) };
+}
+
+// Absent marks that apply to one subject's view (unscoped marks apply to every
+// view; scoped marks only to their own subject) -- the count the panel's
+// summaries show. Same scope rule as absentPickFor, counted over the selection
+// so marks on samples outside the current view stay visible.
+export function absentMarkCount(
+  picks: Record<string, IdentitySamplePick> | null | undefined,
+  subjectId?: number | null,
+): number {
+  let count = 0;
+  for (const pick of Object.values(picks ?? {})) {
+    if (pick?.subject_absent !== true) continue;
+    if (subjectId == null) {
+      count += 1;
+      continue;
+    }
+    const scope = pick.subject ?? null;
+    if (scope === null || scope === subjectId) count += 1;
+  }
+  return count;
+}
+
+// Confirmed subject names: the display name used by the selector, the pick UI
+// wording and the checkpoint section, so "Alice" never renders as "Subject 1"
+// in one place and "Alice" in another.
+export function subjectName(
+  subjects: { id: number; name?: string | null }[] | null | undefined,
+  id: number | null | undefined,
+): string | null {
+  if (id == null) return null;
+  const name = subjects?.find(subject => subject.id === id)?.name?.trim();
+  return name ? name : null;
+}
+
+export function subjectDisplayName(
+  subjects: { id: number; name?: string | null }[] | null | undefined,
+  id: number | null | undefined,
+): string | null {
+  if (id == null) return null;
+  return subjectName(subjects, id) ?? `Subject ${id}`;
+}
+
+// One reference-selection entry. The refs route replaces an entry wholesale
+// per key, and entries now carry per-face subject overrides, so every write
+// must start from the entry it is editing -- a fresh {excluded} object would
+// silently drop face_subjects (and with them the confirmed correction).
+// Fields the patch names are replaced (face_subjects is replaced, not merged:
+// that is how a correction is removed); fields it omits are preserved.
+export function mergeRefEntry(
+  existing: IdentityRefEntry | undefined,
+  patch: IdentityRefEntry,
+): IdentityRefEntry {
+  const out: IdentityRefEntry = { ...(existing ?? {}) };
+  for (const [key, value] of Object.entries(patch) as [keyof IdentityRefEntry, unknown][]) {
+    if (value === undefined) continue;
+    out[key] = value as never;
+  }
+  return out;
+}
+
+// The effective assignment of one proposal face after applying the selection's
+// face_subjects overrides -- the same merge the worker applies at refset-build
+// time (runner._subject_assignment_lookup), so edits made after the last
+// discovery still win without a re-run. `excluded` reads the image-level
+// exclusion so the panel can hide faces excluded since the proposal was
+// written (the proposal only regenerates on discovery).
 export function effectiveFaceSubject(
   face: { key: string; face_index: number; subject: number | null; source?: string },
   selection: IdentitySelection | null,
@@ -325,10 +475,17 @@ export interface IdentitySubjectInfo {
   partial?: boolean;
 }
 
+export interface IdentityRefEntry {
+  excluded?: boolean;
+  face_index?: number | null;
+  // multi-subject: confirmed per-face subject assignments (face_index -> id)
+  face_subjects?: Record<string, number>;
+}
+
 export interface IdentitySelection {
   version: number;
-  training_refs: Record<string, { excluded?: boolean; face_index?: number | null; face_subjects?: Record<string, number> }>;
-  external_refs: Record<string, { excluded?: boolean; face_index?: number | null; face_subjects?: Record<string, number> }>;
+  training_refs: Record<string, IdentityRefEntry>;
+  external_refs: Record<string, IdentityRefEntry>;
   // Phase 2e: keyed by generated-sample filename
   sample_picks?: Record<string, IdentitySamplePick>;
   // Multi-subject mode: confirmed proposal + names (optional, additive)
@@ -541,6 +698,10 @@ export function sortPathsByScore(
 
 // ------------------------------------------------------------------- selection
 
+// Mirrors the refs route's selection merge (the hook's optimistic update):
+// entries replace theirs per key, and everything the update does not name --
+// notably the confirmed `subjects` -- is preserved, or an edit would drop the
+// panel out of subjects mode.
 export function mergeSelection(
   current: IdentitySelection,
   update: {
@@ -550,6 +711,7 @@ export function mergeSelection(
   },
 ): IdentitySelection {
   return {
+    ...current,
     version: 1,
     training_refs: { ...current.training_refs, ...sanitizeEntries(update.trainingRefs) },
     external_refs: { ...current.external_refs, ...sanitizeEntries(update.externalRefs) },
@@ -593,10 +755,23 @@ function sanitizeEntries(entries: IdentitySelection['training_refs'] | undefined
   const out: IdentitySelection['training_refs'] = {};
   for (const [key, value] of Object.entries(entries ?? {})) {
     if (!value || typeof value !== 'object') continue;
-    const clean: { excluded?: boolean; face_index?: number | null } = {};
+    const clean: IdentityRefEntry = {};
     if (typeof value.excluded === 'boolean') clean.excluded = value.excluded;
     if (value.face_index === null || (Number.isInteger(value.face_index) && (value.face_index as number) >= 0 && (value.face_index as number) <= 32)) {
       clean.face_index = value.face_index;
+    }
+    // multi-subject overrides survive the merge (a sanitiser that dropped them
+    // would erase a confirmed correction on the next unrelated ref save)
+    if (value.face_subjects && typeof value.face_subjects === 'object') {
+      const mapping: Record<string, number> = {};
+      for (const [faceIndex, subjectId] of Object.entries(value.face_subjects)) {
+        const fi = Number(faceIndex);
+        if (!Number.isInteger(fi) || fi < 0 || fi > 32) continue;
+        if (!Number.isInteger(subjectId) || subjectId < 0 || subjectId > 64) continue;
+        mapping[String(fi)] = subjectId;
+      }
+      // an explicitly empty map clears the overrides ("reset to proposal")
+      if (Object.keys(mapping).length > 0 || Object.keys(value.face_subjects).length === 0) clean.face_subjects = mapping;
     }
     if (Object.keys(clean).length > 0) out[key] = clean;
   }
@@ -607,7 +782,7 @@ export function selectionForImage(
   selection: IdentitySelection | null,
   image: { path: string; name: string },
   source: IdentitySource,
-): { excluded?: boolean; face_index?: number | null } {
+): IdentityRefEntry {
   if (!selection) return {};
   const map = source === 'external' ? selection.external_refs : selection.training_refs;
   const key = source === 'external' ? image.name : normalizeRefPath(image.path);

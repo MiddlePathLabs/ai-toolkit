@@ -193,7 +193,10 @@ export async function POST(request: NextRequest) {
           if (knownSubjectIds.size > 0 && !knownSubjectIds.has(subjectId as number)) continue;
           mapping[String(fi)] = subjectId as number;
         }
-        if (Object.keys(mapping).length > 0) clean.face_subjects = mapping;
+        // an explicitly empty map clears the overrides ("reset to proposal");
+        // dropping it would skip an entry that holds nothing else and leave
+        // the old override on disk
+        if (Object.keys(mapping).length > 0 || Object.keys(value.face_subjects).length === 0) clean.face_subjects = mapping;
       }
       if (Object.keys(clean).length > 0) out[key] = clean;
     }

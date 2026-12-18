@@ -43,7 +43,7 @@ export default function IdentityScoreOverlay({ sample, source, disagree, running
       {subjectLabel && (
         <span
           title={`These scores are for ${subjectLabel} — switch subjects in the identity panel`}
-          className="shrink-0 rounded-sm bg-sky-500/40 px-1 text-[0.85em] font-semibold text-sky-50"
+          className="max-w-[45%] shrink-0 truncate rounded-sm bg-sky-500/40 px-1 text-[0.85em] font-semibold text-sky-50"
         >
           {subjectLabel}
         </span>

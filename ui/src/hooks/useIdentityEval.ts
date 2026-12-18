@@ -7,8 +7,13 @@ import type { Job } from '@prisma/client';
 import { apiClient } from '@/utils/api';
 import {
   buildIdentityIndex,
+  mergeRefEntry,
+  mergeSelection,
   rankDisagreements,
   resolveSamplePicks,
+  subjectDisplayName,
+  subjectName,
+  type IdentityRefEntry,
   type IdentityRefs,
   type IdentityResults,
   type IdentitySampleResult,
@@ -85,8 +90,14 @@ export interface IdentityEvalApi {
   // pick-UI wording; null in single-subject jobs
   subjectLabel: string | null;
   setSubject: (subject: number | null) => void;
-  confirmSubjects: (names: Record<number, string>) => Promise<void>;
+  confirmSubjects: (
+    names: Record<number, string>,
+    displayed?: { id: number; name?: string | null }[],
+  ) => Promise<boolean>;
   assignFaceSubject: (faceKey: string, faceIndex: number, subjectId: number, source: 'training' | 'external') => Promise<void>;
+  clearFaceSubject: (faceKey: string, faceIndex: number, source: 'training' | 'external') => Promise<void>;
+  // every reference-entry write: merges the patch over the entry it edits
+  saveRefEntry: (source: 'training' | 'external', key: string, patch: IdentityRefEntry) => Promise<void>;
   loadRefs: (refresh?: boolean) => Promise<void>;
   saveSelection: (update: {
     trainingRefs?: IdentitySelection['training_refs'];
@@ -136,11 +147,10 @@ export default function useIdentityEval(job: Job): IdentityEvalApi {
       : confirmedSubjects[0]?.id ?? null
     : null;
   // display name of the active subject for chips and pick-UI wording
-  const subjectLabel = useMemo(() => {
-    if (!subjectsConfirmed || activeSubject == null) return null;
-    const name = confirmedSubjects.find(s => s.id === activeSubject)?.name?.trim();
-    return name ? name : `Subject ${activeSubject}`;
-  }, [subjectsConfirmed, activeSubject, confirmedSubjects]);
+  const subjectLabel = useMemo(
+    () => (subjectsConfirmed ? subjectDisplayName(confirmedSubjects, activeSubject) : null),
+    [subjectsConfirmed, activeSubject, confirmedSubjects],
+  );
 
   const applyStatus = useCallback((data: StatusResponse) => {
     setRunning(data.running);
@@ -320,17 +330,26 @@ export default function useIdentityEval(job: Job): IdentityEvalApi {
   // Multi-subject: confirm the proposal (activates subjects mode) with
   // optional names. The next status/report fetch carries ?subject= and the
   // worker's next run scores per subject.
+  //
+  // `displayed` is the list the panel is showing: after an "Edit subjects"
+  // re-discovery the proposal can shrink below the confirmed partition, and
+  // the panel then keeps showing the confirmed subjects -- so confirming must
+  // save that list, never the smaller proposal behind it. Returns true when
+  // the save landed, so the caller keeps its editor open on failure.
   const confirmSubjects = useCallback(
-    async (names: Record<number, string>) => {
+    async (
+      names: Record<number, string>,
+      displayed?: { id: number; name?: string | null }[],
+    ): Promise<boolean> => {
       // the input shows the proposal's name until you type over it, so a
       // cleared field would otherwise blank a name the proposal carried
-      const subjects = (subjectsProposal?.subjects ?? []).map(s => ({
+      const subjects = (displayed ?? subjectsProposal?.subjects ?? []).map(s => ({
         id: s.id,
-        name: (names[s.id] ?? s.name ?? '').trim() || null,
+        name: (names[s.id] ?? s.name ?? subjectName(confirmedSubjects, s.id) ?? '').trim() || null,
       }));
       if (subjects.length === 0) {
         setError('No proposed subjects to confirm');
-        return;
+        return false;
       }
       try {
         await apiClient.post(`/api/identity-eval/refs`, {
@@ -340,45 +359,22 @@ export default function useIdentityEval(job: Job): IdentityEvalApi {
         setSelection(prev =>
           prev ? { ...prev, subjects: { confirmed: true, subjects } } : prev,
         );
-        setSubject(subjects[0].id);
+        // keep the subject the user is looking at when the re-save still has
+        // it: confirming again must not jump the whole panel to subject one
+        const next = subjects.some(s => s.id === activeSubject) ? (activeSubject as number) : subjects[0].id;
+        setSubject(next);
         // fetch for the confirmed subject now; the state update above is not
         // visible to these closures yet
-        await fetchStatus(subjects[0].id);
-        await loadReport(subjects[0].id);
+        await fetchStatus(next);
+        await loadReport(next);
+        return true;
       } catch (err) {
         console.error('identity-eval subject confirm failed:', err);
         setError('Failed to confirm subjects');
+        return false;
       }
     },
-    [jobId, subjectsProposal, fetchStatus, loadReport],
-  );
-
-  // Multi-subject: correct one reference face's subject assignment. Sends the
-  // full entry (the route replaces entries wholesale per key), merging the
-  // new face_subjects mapping over the existing entry.
-  const assignFaceSubject = useCallback(
-    async (faceKey: string, faceIndex: number, subjectId: number, source: 'training' | 'external') => {
-      const section = source === 'external' ? 'external_refs' : 'training_refs';
-      const existing = selection?.[section]?.[faceKey] ?? {};
-      const entry = {
-        ...existing,
-        face_subjects: { ...(existing.face_subjects ?? {}), [String(faceIndex)]: subjectId },
-      };
-      setSelection(prev =>
-        prev ? { ...prev, [section]: { ...prev[section], [faceKey]: entry } } : prev,
-      );
-      try {
-        await apiClient.post(`/api/identity-eval/refs`, {
-          jobId,
-          [source === 'external' ? 'externalRefs' : 'trainingRefs']: { [faceKey]: entry },
-        });
-      } catch (err) {
-        console.error('identity-eval face subject save failed:', err);
-        setError('Failed to save face assignment');
-        fetchStatus();
-      }
-    },
-    [jobId, selection, fetchStatus],
+    [jobId, subjectsProposal, confirmedSubjects, activeSubject, setSubject, fetchStatus, loadReport],
   );
 
   const saveSelection = useCallback(
@@ -387,16 +383,7 @@ export default function useIdentityEval(job: Job): IdentityEvalApi {
       externalRefs?: IdentitySelection['external_refs'];
       samplePicks?: IdentitySelection['sample_picks'];
     }) => {
-      setSelection(prev => {
-        if (!prev) return prev;
-        const merged = {
-          version: 1,
-          training_refs: { ...prev.training_refs, ...update.trainingRefs },
-          external_refs: { ...prev.external_refs, ...update.externalRefs },
-          sample_picks: { ...(prev.sample_picks ?? {}), ...update.samplePicks },
-        } as IdentitySelection;
-        return merged;
-      });
+      setSelection(prev => (prev ? mergeSelection(prev, update) : prev));
       try {
         await apiClient.post(`/api/identity-eval/refs`, {
           jobId,
@@ -422,6 +409,45 @@ export default function useIdentityEval(job: Job): IdentityEvalApi {
       }
     },
     [jobId, fetchStatus, loadReport],
+  );
+
+  // Reference-entry writes go through here only. The refs route replaces an
+  // entry wholesale per key, and an entry carries more than the field being
+  // edited (a face pick, an image-level exclusion, the confirmed
+  // face_subjects overrides) -- sending a fresh {excluded: true} object would
+  // silently erase the overrides and revert the confirmed correction.
+  const saveRefEntry = useCallback(
+    async (source: 'training' | 'external', key: string, patch: IdentityRefEntry) => {
+      const section = source === 'external' ? 'external_refs' : 'training_refs';
+      const entry = mergeRefEntry(selection?.[section]?.[key], patch);
+      await saveSelection(source === 'external' ? { externalRefs: { [key]: entry } } : { trainingRefs: { [key]: entry } });
+    },
+    [selection, saveSelection],
+  );
+
+  // Multi-subject: correct one reference face's subject assignment.
+  const assignFaceSubject = useCallback(
+    async (faceKey: string, faceIndex: number, subjectId: number, source: 'training' | 'external') => {
+      const section = source === 'external' ? 'external_refs' : 'training_refs';
+      const existing = selection?.[section]?.[faceKey];
+      await saveRefEntry(source, faceKey, {
+        face_subjects: { ...(existing?.face_subjects ?? {}), [String(faceIndex)]: subjectId },
+      });
+    },
+    [selection, saveRefEntry],
+  );
+
+  // Multi-subject: drop one face's override so it returns to the proposal's
+  // assignment. The route replaces the whole face_subjects map, so the pruned
+  // map is the patch (an empty one clears the key).
+  const clearFaceSubject = useCallback(
+    async (faceKey: string, faceIndex: number, source: 'training' | 'external') => {
+      const section = source === 'external' ? 'external_refs' : 'training_refs';
+      const mapping = { ...(selection?.[section]?.[faceKey]?.face_subjects ?? {}) };
+      delete mapping[String(faceIndex)];
+      await saveRefEntry(source, faceKey, { face_subjects: mapping });
+    },
+    [selection, saveRefEntry],
   );
 
   // Returns true when the tags were persisted and the report recomputed;
@@ -497,6 +523,8 @@ export default function useIdentityEval(job: Job): IdentityEvalApi {
     setSubject,
     confirmSubjects,
     assignFaceSubject,
+    clearFaceSubject,
+    saveRefEntry,
     loadRefs,
     saveSelection,
     addExternalFiles,
