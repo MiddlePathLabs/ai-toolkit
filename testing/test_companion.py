@@ -112,6 +112,48 @@ def test_build_companion_config_previews_has_no_share(tmp_path):
     assert "share" not in p
 
 
+def _preview_model(tmp_path, model, **companion):
+    raw = _job_config(tmp_path)
+    raw["config"]["process"][0]["model"] = model
+    cfg = CompanionConfig(mode="previews", gpu="1", **companion)
+    out = build_companion_config(raw, cfg, str(tmp_path / "x"), 1)["config"]["process"][0]["model"]
+    return raw["config"]["process"][0]["model"], out
+
+
+@pytest.mark.parametrize("te", [None, True, False])
+def test_preview_qtype_quantizes_only_the_companion_transformer(tmp_path, te):
+    model = {"name_or_path": "x", "arch": "krea2", "quantize": False, "qtype": "qfloat8", "qtype_te": "qfloat8"}
+    if te is not None:
+        model["quantize_te"] = te
+    lead, out = _preview_model(tmp_path, dict(model), preview_qtype="convrot8")
+    assert lead == model                                  # the lead still trains unquantized
+    mc = ModelConfig(**out)
+    assert mc.quantize is True and mc.qtype == "convrot8"
+    assert mc.quantize_te is ModelConfig(**model).quantize_te and mc.qtype_te == "qfloat8"
+
+
+@pytest.mark.parametrize("unset", [{}, {"preview_qtype": None}, {"preview_qtype": ""}])
+def test_without_preview_qtype_the_companion_keeps_the_lead_quantization(tmp_path, unset):
+    _, out = _preview_model(tmp_path, {"name_or_path": "x", "quantize": False, "qtype": "qfloat8"}, **unset)
+    assert out["quantize"] is False and out["qtype"] == "qfloat8" and "quantize_te" not in out
+
+
+def test_preview_qtype_drops_convrot8_extras_it_cannot_use(tmp_path):
+    model = {"name_or_path": "x", "arch": "krea2", "quantize": True, "qtype": "convrot8",
+             "convrot8_backend": "comfy_kitchen", "convrot8_backend_strict": True,
+             "convrot8_backward": "w8a8"}
+    _, out = _preview_model(tmp_path, dict(model), preview_qtype="uint4")
+    assert not [k for k in out if k.startswith("convrot8_")]
+    _, out = _preview_model(tmp_path, dict(model), preview_qtype="convrot8")
+    assert out["convrot8_backend"] == "comfy_kitchen" and "convrot8_backward" not in out
+
+
+@pytest.mark.parametrize("mode", ["helper", "helper_previews"])
+def test_preview_qtype_is_rejected_when_the_companion_trains(mode):
+    with pytest.raises(ValueError, match="preview_qtype"):
+        CompanionConfig(mode=mode, gpu="1", preview_qtype="convrot8")
+
+
 def test_lead_share_block_waits_for_join(tmp_path):
     block = lead_share_block(CompanionConfig(mode="helper", gpu="1", frac=0.45), str(tmp_path))
     assert block["role"] == "lead" and block["wait_for_join"] and block["adaptive"]
@@ -485,6 +527,14 @@ def test_admission_rejects_previews_without_network_and_missing_gpu():
     p["companion"] = {"mode": "previews", "gpu": ""}
     reasons = " ".join(d["reason"] for d in _companion_errors(raw))
     assert "no network" in reasons and "one GPU index" in reasons
+
+
+@pytest.mark.parametrize("mode,ok", [("previews", True), ("helper", False), ("helper_previews", False)])
+def test_admission_allows_preview_qtype_only_for_previews(mode, ok):
+    raw = _krea_raw()
+    _proc(raw)["companion"] = {"mode": mode, "gpu": "1", "preview_qtype": "convrot8"}
+    hits = [d for d in _companion_errors(raw) if "own quantization" in d["reason"]]
+    assert (not hits) is ok
 
 
 def test_admission_previews_allows_ema():

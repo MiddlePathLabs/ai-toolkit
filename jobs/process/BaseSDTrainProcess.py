@@ -1223,6 +1223,8 @@ class BaseSDTrainProcess(BaseTrainProcess):
             "subject_mask": ("save_debug_previews",),
             "embedding": ("save_format",),
             "adapter": ("test_img_path",),
+            # only a previews-mode companion accepts it, and that one never trains
+            "companion": ("preview_qtype",),
     }
     # v6: per-image adaptive LR fields are dropped only while the watcher is
     #     observational on that side (_drop_observational_adaptive_lr): with

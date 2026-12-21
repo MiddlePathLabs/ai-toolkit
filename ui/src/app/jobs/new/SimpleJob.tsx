@@ -381,6 +381,7 @@ export default function SimpleJob({
                           mode: companionMode === 'off' ? 'previews' : companionMode,
                           gpu: value,
                           ...(companion?.frac !== undefined ? { frac: companion.frac } : {}),
+                          ...(companion?.preview_qtype ? { preview_qtype: companion.preview_qtype } : {}),
                         },
                         'config.process[0].companion',
                       );
@@ -401,13 +402,32 @@ export default function SimpleJob({
                       value={companionMode}
                       docKey="config.process[0].companion.mode"
                       className="pt-2"
-                      onChange={value => setJobConfig(value, 'config.process[0].companion.mode')}
+                      onChange={value => {
+                        setJobConfig(value, 'config.process[0].companion.mode');
+                        // a training helper has to use the training quantization
+                        if (value !== 'previews') setJobConfig(undefined, 'config.process[0].companion.preview_qtype');
+                      }}
                       options={[
                         { value: 'previews', label: 'Previews (training never pauses to sample)' },
                         { value: 'helper', label: 'Training helper (faster training)' },
                         { value: 'helper_previews', label: 'Helper + previews' },
                       ]}
                     />
+                    {companionMode === 'previews' && (
+                      <SelectInput
+                        label="Preview quantization"
+                        value={companion?.preview_qtype ?? ''}
+                        docKey="config.process[0].companion.preview_qtype"
+                        className="pt-2"
+                        onChange={value =>
+                          setJobConfig(value || undefined, 'config.process[0].companion.preview_qtype')
+                        }
+                        options={[
+                          { value: '', label: 'Same as training' },
+                          ...quantizationOptions.filter(option => option.value !== ''),
+                        ]}
+                      />
+                    )}
                     {companionTrains && (
                       <NumberInput
                         label="Helper share"

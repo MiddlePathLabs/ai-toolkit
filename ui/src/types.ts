@@ -517,6 +517,8 @@ export interface CompanionConfig {
   gpu: string;
   // helper modes: the helper's starting share of each round (adapts after)
   frac?: number;
+  // previews mode only: transformer qtype on the second GPU; unset = same as training
+  preview_qtype?: string;
 }
 
 export interface ProcessConfig {

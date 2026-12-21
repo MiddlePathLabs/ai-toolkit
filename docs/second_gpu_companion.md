@@ -65,9 +65,19 @@ and `preview_checkpoint` (the companion loads its own preview DiT).
 and trained embeddings or adapters.
 
 Memory: the companion holds the full model for inference on its GPU, so the model and
-quantization settings must fit that card.
+quantization settings must fit that card. If the training GPU is the larger one, set
+`companion.preview_qtype` (UI: **Preview quantization**) to quantize only the companion's
+transformer:
 
-Fidelity (measured on a quantized model, 8-step previews): an offloaded preview is
+```json
+"companion": {"mode": "previews", "gpu": "1", "preview_qtype": "convrot8"}
+```
+
+The text encoder keeps the job's own setting. Training and checkpoints are unaffected, and the
+value can be changed when resuming a run. It is rejected in the helper modes, where the second
+GPU must train on the same base weights as the lead.
+
+Fidelity without `preview_qtype` (measured on a quantized model, 8-step previews): an offloaded preview is
 bit-identical to a local render of the same weights on the same GPU model. Two different
 GPU models differed slightly (mean abs pixel diff 2–10/255), so
 previews rendered on the second GPU can differ by a hair from ones rendered on the training

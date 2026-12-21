@@ -57,6 +57,10 @@ class CompanionConfig:
         # previews: how long the lead waits at the end of the run for the
         # companion to finish the last sample rounds before giving up on them
         self.drain_timeout_s: float = float(kwargs.get("drain_timeout_s", 1800.0))
+        # previews mode only: transformer qtype on the companion when it should
+        # differ from the lead's (a smaller card than the one that trains).
+        # None = same as the lead.
+        self.preview_qtype: Optional[str] = kwargs.get("preview_qtype", None) or None
 
         if self.mode not in MODES:
             raise ValueError(f"companion.mode must be one of {MODES}, got {self.mode!r}")
@@ -68,6 +72,16 @@ class CompanionConfig:
             raise ValueError(f"companion.gpu must be a single GPU index, got {self.gpu!r}")
         if not 0.0 < self.frac < 1.0:
             raise ValueError(f"companion.frac must be in (0, 1), got {self.frac}")
+        if self.preview_qtype is not None:
+            if not isinstance(self.preview_qtype, str):
+                raise ValueError(
+                    f"companion.preview_qtype must be a qtype string, got {self.preview_qtype!r}"
+                )
+            if self.mode != "previews":
+                raise ValueError(
+                    "companion.preview_qtype needs companion.mode 'previews': a training helper "
+                    "must train on the same base weights as the lead"
+                )
 
     @property
     def enabled(self) -> bool:
@@ -190,13 +204,29 @@ def lead_share_block(cfg: CompanionConfig, lead_save_root: str) -> dict:
     }
 
 
+def apply_preview_qtype(model: dict, qtype: str) -> None:
+    """Quantize the companion's transformer to ``qtype``, leaving its text
+    encoder exactly as the lead has it."""
+    # ModelConfig defaults quantize_te to quantize, so pin it before changing that
+    model.setdefault("quantize_te", model.get("quantize", False))
+    model["quantize"] = True
+    model["qtype"] = qtype
+    # the convrot8 extras are validated against qtype, and the w8a8 backward
+    # only matters for training
+    model.pop("convrot8_backward", None)
+    if qtype != "convrot8":
+        model.pop("convrot8_backend", None)
+        model.pop("convrot8_backend_strict", None)
+
+
 def build_companion_config(raw_job_config: dict, cfg: CompanionConfig, lead_save_root: str,
                            lead_pid: int) -> dict:
     """The companion's run.py config, derived from the lead's full job config.
 
     Same model, quantization, network, datasets and sample prompts -- so the
     helper trains the same recipe and preview renders match what the lead
-    would have produced. Everything that writes artifacts (saves, samples on a
+    would have produced (``preview_qtype`` deliberately gives up that match to
+    fit a smaller card). Everything that writes artifacts (saves, samples on a
     cadence, logging backends, the UI database) is turned off; the companion's
     own run folder sits under the lead's ``.companion`` dir.
     """
@@ -250,6 +280,8 @@ def build_companion_config(raw_job_config: dict, cfg: CompanionConfig, lead_save
         model["block_compile"] = False
         # rejected by ModelConfig unless both keys above are on
         model["block_compile_with_checkpointing"] = False
+        if cfg.preview_qtype is not None:
+            apply_preview_qtype(model, cfg.preview_qtype)
 
     logging_cfg = proc.get("logging")
     if isinstance(logging_cfg, dict):

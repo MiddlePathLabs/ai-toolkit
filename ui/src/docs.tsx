@@ -50,6 +50,17 @@ const docs: { [key: string]: ConfigDoc } = {
       </>
     ),
   },
+  'config.process[0].companion.preview_qtype': {
+    title: 'Preview quantization',
+    description: (
+      <>
+        The transformer quantization the second GPU uses to render previews. Pick a smaller type when the model fits the
+        training GPU but not the second one, for example <code>8bit convrot</code> while training unquantized. Training
+        and saved checkpoints are not affected; previews can look slightly different from a full-precision render. The
+        text encoder keeps its training setting.
+      </>
+    ),
+  },
   'config.process[0].companion.frac': {
     title: 'Helper share',
     description: (

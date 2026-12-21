@@ -1105,6 +1105,17 @@ def test_companion_change_or_manual_share_change_still_blocks_resume(tmp_path):
         _saved_then_resumed(tmp_path / "manual", 97, manual(0.5), manual(0.4))
 
 
+def test_preview_quantization_change_does_not_block_resume(tmp_path):
+    # rendering on the second GPU never touches the training trajectory
+    def edit(**extra):
+        def apply(config):
+            config["companion"] = {"mode": "previews", "gpu": "1", **extra}
+        return apply
+
+    resumed = _saved_then_resumed(tmp_path, 99, edit(), edit(preview_qtype="convrot8"))
+    assert resumed.step_num == resumed.completed_update_id == 1
+
+
 def test_gradient_checkpointing_flip_refused_only_when_block_compile_selected(tmp_path):
     # compile + block_compile both on: the flag selects whole-model vs block
     # torch.compile (_use_block_compile), so flipping it must refuse even

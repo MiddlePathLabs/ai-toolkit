@@ -472,6 +472,20 @@ def _validate_companion(
             "The second-GPU companion needs exactly one GPU index.",
             "Pick the second GPU in the Second GPU card.",
         )
+    preview_qtype = companion.get("preview_qtype")
+    if preview_qtype and not isinstance(preview_qtype, str):
+        collector.add(
+            RULE_COMPANION, [f"{field}.preview_qtype"],
+            "Preview quantization must be a quantization type name.",
+            "Pick a type in Preview quantization, or choose Same as training.",
+        )
+    elif preview_qtype and mode != "previews":
+        collector.add(
+            RULE_COMPANION, [f"{field}.preview_qtype", f"{field}.mode"],
+            "A training helper must use the same base weights as the training GPU, so previews cannot "
+            "have their own quantization here.",
+            "Clear Preview quantization, or use the second GPU for previews only.",
+        )
     if mode in {"helper", "helper_previews"}:
         share = _mapping(process.get("share"))
         if _bool(share.get("enabled"), False):
