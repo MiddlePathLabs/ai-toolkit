@@ -223,7 +223,7 @@ class MiniMaxH3Pipeline:
         text_indices = layout.text_indices.to(device)
 
         # --- denoise loop --------------------------------------------------
-        model._park_vae_for_denoise()
+        model._park_vae_for_denoise(int(layout.token_tags.shape[0]))
         model._stage_for_sampling()
         num_steps = sigmas_v.shape[0] - 1
         for i in range(num_steps):

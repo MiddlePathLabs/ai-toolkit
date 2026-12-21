@@ -148,6 +148,12 @@ FASTH3_OMNI_REPO = "FastVideo/FastH3-Omni-Comfy"
 ORIGINAL_REPO = "MiniMaxAI/MiniMax-H3"
 
 
+# Free VRAM a denoise step wants on top of the resident weights. Measured at
+# about 0.75 MiB of allocator growth per packed row (~7.5k rows); rounded up.
+DENOISE_VRAM_BASE = 1024**3
+DENOISE_VRAM_PER_ROW = 1024**2
+
+
 def new_save_image_function(
     self: GenerateImageConfig, image, count=0, max_count=0, **kwargs
 ):
@@ -429,10 +435,22 @@ class MinimaxH3Model(BaseModel):
             return
         return super().set_device_state_preset(device_state_preset)
 
-    def _park_vae_for_denoise(self):
-        """low_vram: the VAE (brought up for reference encodes) leaves the gpu
-        before the DiT denoises."""
-        if self.low_vram and self.vae.device.type == "cuda":
+    def _denoise_needs_vae_room(self, num_rows: int) -> bool:
+        """True when the DiT forward would not fit beside the resident VAE.
+        Windows does not raise OOM here: it pages VRAM over PCIe, and every
+        step gets several times slower (32GB card, 512x512x90: 9.4s vs 2.0s)."""
+        device = self.vae.device
+        flush()
+        free = torch.cuda.mem_get_info(device)[0]
+        return free < DENOISE_VRAM_BASE + DENOISE_VRAM_PER_ROW * num_rows
+
+    def _park_vae_for_denoise(self, num_rows: int = 0):
+        """The ~5.5GB VAE leaves the gpu before the DiT denoises: always under
+        low_vram, otherwise only when the card is too full for both.
+        _stage_for_decode brings it back."""
+        if self.vae.device.type != "cuda":
+            return
+        if self.low_vram or self._denoise_needs_vae_room(num_rows):
             self.vae.to("cpu")
             flush()
 
@@ -443,6 +461,8 @@ class MinimaxH3Model(BaseModel):
             self.model.to("cpu")
             flush()
         if self.vae.device.type == "cpu":
+            # hand the denoise loop's cached blocks back first
+            flush()
             self.vae.to(self.vae_device_torch)
 
     def _prompt_encoder_kwargs(self) -> dict:
