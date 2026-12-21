@@ -216,7 +216,7 @@ def known_fused_backward_from_config(
     params = optimizer_params or {}
     if name in {"automagic2", "automagicv2"}:
         return True
-    if name in {"automagic3", "automagic4", "automagicexperiment", "automagicexperimental"}:
+    if name in {"automagic3", "automagic4", "automagic5", "automagicexperiment", "automagicexperimental"}:
         return bool(params.get("fused", True))
     if name in {"adamconvrot", "adam_convrot", "adafactor"}:
         return bool(params.get("fused", False))
@@ -364,6 +364,18 @@ def classify_optimizer(optimizer: Any) -> OptimizerCapabilities:
         return native_no_mask(
             "backward" if _is_fused_backward(opt) else "step",
             _AUTOMAGIC_GROUP_VOTE_REASON,
+        )
+    if name == "Automagic5":
+        # Overrides Automagic3's per-param update (and its Triton kernels) and
+        # never reads _runtime_step_scale, so "native" would be a silent no-op.
+        # The phase still matters: it is fused by default, and the
+        # multi-backward guard keys off update_phase.
+        return unsupported(
+            "Automagic5 does not read a transient step scale; its update path "
+            "applies the pooled internal lr directly. Use "
+            "per_image_adaptive_lr_mode: loss or disable the feature.",
+            "backward" if _is_fused_backward(opt) else "step",
+            mask_reason=f"{label} {_AUTOMAGIC_GROUP_VOTE_REASON}",
         )
     if name == "AutomagicEXPERIMENT":
         return native_no_mask(

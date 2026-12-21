@@ -283,7 +283,7 @@ def _known_fused_backward(train: Mapping[str, Any]) -> bool:
     params = _mapping(train.get("optimizer_params"))
     if optimizer in {"automagic2", "automagicv2"}:
         return True
-    if optimizer in {"automagic3", "automagic4", "automagicexperiment", "automagicexperimental"}:
+    if optimizer in {"automagic3", "automagic4", "automagic5", "automagicexperiment", "automagicexperimental"}:
         return bool(params.get("fused", True))
     if optimizer in {"adamconvrot", "adam_convrot"}:
         return bool(params.get("fused", False))
@@ -301,7 +301,7 @@ def _known_step_scale_support(train: Mapping[str, Any]) -> Optional[bool]:
         return True
     if optimizer == "adafactor":
         return not bool(params.get("relative_step", False)) and not bool(params.get("scale_parameter", False))
-    if optimizer.startswith("dadaptation") or optimizer in {"prodigy", "lion"}:
+    if optimizer.startswith("dadaptation") or optimizer in {"prodigy", "lion", "automagic5"}:
         return False
     return None
 

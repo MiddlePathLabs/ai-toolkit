@@ -174,6 +174,8 @@ def test_classify_factory_branches_cpu():
         ("automagic3", {"fused": False}, "native", "step", True, False),
         ("automagic4", {}, "native", "backward", True, False),
         ("automagic4", {"fused": False}, "native", "step", True, False),
+        ("automagic5", {}, "unsupported", "backward", False, False),
+        ("automagic5", {"fused": False}, "unsupported", "step", False, False),
         ("automagicexperiment", {"fused": False}, "native", "step", True, False),
         ("adamconvrot", {}, "native", "step", True, True),
         ("adam8", {}, "group_lr", "step", True, True),
@@ -259,8 +261,9 @@ def test_fused_backward_rejects_multi_backward_windows():
     {"single_item_batching": True},
     {"loss_type": "mean_flow"},
 ])
-def test_automagic4_multi_backward_requires_unfused(fused, options):
-    opt = get_optimizer(_params(), "automagic4", 1e-3, {"fused": fused})
+@pytest.mark.parametrize("optimizer_type", ["automagic4", "automagic5"])
+def test_automagic_multi_backward_requires_unfused(optimizer_type, fused, options):
+    opt = get_optimizer(_params(), optimizer_type, 1e-3, {"fused": fused})
     adapter = OptimizerRuntimeAdapter.inspect(opt)
     config = _train_cfg(per_image_adaptive_lr=False, **options)
     if fused:
