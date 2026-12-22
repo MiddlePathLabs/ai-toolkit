@@ -161,7 +161,8 @@ class Qwen38Captioner(BaseCaptioner):
                 item["masks"] = self._locate(item, item["caption"])
             return item["caption"]
         out_ids = self.llm.generate_from_inputs(item)
-        caption = self.llm.decode_text(out_ids)
+        # before grounding, so the boxes are for the words that get saved
+        caption = self.without_dop_class(self.llm.decode_text(out_ids))
         if self.caption_config.caption_grounding:
             self._ground(item, caption)
         return caption

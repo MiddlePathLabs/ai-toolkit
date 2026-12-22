@@ -614,6 +614,17 @@ const CaptionSimpleJob: React.FC<Props> = ({ jobConfig, setJobConfig, gpuIDs, se
           onChange={value => setJobConfig(value.trim() === '' ? undefined : value, 'config.process[0].caption.trigger_word')}
           placeholder="Optional: the subject is named by this word in every caption"
         />
+        {caption.trigger_word && (
+          <div className="mt-4">
+            <TextInput
+              label="DOP Class"
+              docKey="config.process[0].caption.dop_class"
+              value={caption.dop_class || ''}
+              onChange={value => setJobConfig(value, 'config.process[0].caption.dop_class')}
+              placeholder="Optional: e.g. woman. Keeps that word out of captions when training with DOP"
+            />
+          </div>
+        )}
       </div>
       {additionalSections.includes('caption.caption_prompt') && (
         <div className="mt-4">

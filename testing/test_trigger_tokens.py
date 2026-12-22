@@ -2,6 +2,7 @@ import pytest
 
 from extensions_built_in.captioner.BaseCaptioner import ensure_trigger_in_caption
 from toolkit.prompt_utils import inject_trigger_into_prompt
+from toolkit.recaption import drop_class_noun
 
 TOKENS = ["[trigger]", "[Trigger]", "<trigger>", "<Trigger>", "<TRIGGER>", "[name]"]
 
@@ -29,3 +30,4 @@ def test_extra_replacements_still_work_and_are_not_mutated():
 @pytest.mark.parametrize("token", TOKENS)
 def test_captioner_counts_placeholder_as_present(token):
     assert ensure_trigger_in_caption(f"{token} on a beach", "ohwx") == f"{token} on a beach"
+    assert drop_class_noun(f"{token}, an adult woman, stands", "ohwx", "woman") == f"{token} stands"

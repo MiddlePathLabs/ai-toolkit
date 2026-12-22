@@ -604,6 +604,8 @@ export interface CaptionProcessConfig {
     only_files?: string[];
     // name the main subject by this word in captions (prefilled from a training job using this dataset)
     trigger_word?: string;
+    // class DOP swaps the trigger for; captions leave that noun out ('' = cleared by hand)
+    dop_class?: string;
     compile?: boolean;
     caption_prompt?: string;
     max_res?: number;

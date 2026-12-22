@@ -19,7 +19,9 @@ Flow (all decisions on the main process, training never waits):
      applies to it.
 
 Captions are written with the literal `[trigger]` token, which the dataloader replaces with
-the dataset's trigger word. State lives in <save_root>/recaption_state.json, which also lets
+the dataset's trigger word. With DOP on, that word is also swapped for the preservation class
+("woman"), so new captions leave the class noun out ("[trigger], an adult woman" would become
+"woman, an adult woman"). State lives in <save_root>/recaption_state.json, which also lets
 a resumed run continue where it stopped and `python -m toolkit.recaption revert <that file>`
 put every original caption back.
 """
@@ -39,7 +41,7 @@ import uuid
 from collections import OrderedDict
 from typing import Callable, Dict, Iterable, List, Optional
 
-from toolkit.trigger_tokens import has_trigger_token
+from toolkit.trigger_tokens import TRIGGER_TOKEN_PATTERN, has_trigger_token
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 STATE_FILENAME = "recaption_state.json"
@@ -85,13 +87,89 @@ def default_prompt_for_arch(arch: Optional[str]) -> str:
 # prompt + caption text
 # ---------------------------------------------------------------------------------------
 
-def build_prompt(base_prompt: Optional[str], trigger: Optional[str], failed_captions: List[str]) -> str:
+def dop_class_for(dataset_config) -> Optional[str]:
+    """The class DOP swaps this dataset's trigger word for, or None when DOP is off or the
+    class is blank. Same precedence as the dataloader's caption_dop."""
+    trigger = getattr(dataset_config, "trigger_word", None)
+    if not trigger or not getattr(dataset_config, "diff_output_preservation", False):
+        return None
+    folded = trigger.strip().casefold()
+    isolation = getattr(dataset_config, "identity_isolation", None)
+    subjects = getattr(isolation, "subjects", None)
+    if subjects:
+        return next((s["class_name"] for s in subjects if s["trigger"].casefold() == folded), None)
+    for mapped, class_name in (getattr(dataset_config, "dop_trigger_map", None) or {}).items():
+        if mapped.casefold() == folded:
+            return class_name
+    return (getattr(dataset_config, "diff_output_preservation_class", None) or "").strip() or None
+
+
+# other words a captioner uses for the same class
+_CLASS_SYNONYMS = {
+    "woman": ("female", "lady", "girl"),
+    "man": ("male", "gentleman", "guy"),
+    "person": ("individual",),
+}
+_ARTICLE = r"(?:an?|the)[ \t]+"
+_AGE = r"(?:(?:young|adult|grown|mature|middle-aged)[ \t]+)*"
+
+
+def _class_noun(dop_class: str) -> str:
+    """Regex for the class ("woman", "a tall woman") or a synonym of its head noun."""
+    name = re.sub(r"^an?\s+", "", dop_class.strip(), flags=re.IGNORECASE)
+    head = name.split()[-1] if name else ""
+    names = [name, head, *_CLASS_SYNONYMS.get(head.casefold(), ())]
+    names = sorted({n for n in names if n}, key=len, reverse=True)
+    return r"(?:" + "|".join(re.escape(n) for n in names) + r")(?![\w'\u2019-])"
+
+
+def dop_class_instruction(token: str, dop_class: str) -> str:
+    """Prompt text telling a captioner that ``token`` already stands for the class."""
+    return (
+        f"{token} already means \"{dop_class}\", so never also call the main subject "
+        f"\"{dop_class}\" or any similar noun, with or without adjectives. Do not write "
+        f"\"{token}, a {dop_class} with ...\"; write \"{token} with ...\" and attach "
+        f"visible details directly to {token} or to a pronoun. This applies even if an "
+        "instruction above says to start by naming the subject. Describe anyone else in the "
+        "image normally."
+    )
+
+
+def drop_class_noun(caption: str, trigger: str, dop_class: str, insert: str = "[trigger]") -> str:
+    """Remove the class noun where it only restates the trigger. Conservative: a phrase that
+    carries other detail ("a blonde woman") or may be a second person is left alone.
+    ``insert`` is written where a caption without the trigger names the subject."""
+    noun = _class_noun(dop_class)
+    if not has_trigger_token(caption) and trigger.casefold() not in caption.casefold():
+        # the captioner ignored the token: put it where the subject is named, if that is
+        # unambiguous (the caption opens with it, or it is the only mention)
+        phrase = re.compile(rf"(?<!\w){_ARTICLE}{_AGE}{noun}", re.IGNORECASE)
+        match = re.compile(rf"(?:{_ARTICLE})?{_AGE}{noun}", re.IGNORECASE).match(caption)
+        if match is None and len(re.findall(rf"(?<!\w){noun}", caption, re.IGNORECASE)) == 1:
+            match = phrase.search(caption)
+        if match is None:
+            return caption
+        return f"{caption[:match.start()]}{insert}{caption[match.end():]}"
+    token = f"{TRIGGER_TOKEN_PATTERN}|{re.escape(trigger)}"
+    # "[trigger], an adult woman, stands" -> "[trigger] stands". Followed by "and"/"or" it
+    # may be a list of people, so that stays.
+    return re.sub(
+        rf"(?<!\w)({token})(?:[ \t]*[,\u2013\u2014][ \t]*|[ \t]+)(?:{_ARTICLE})?{_AGE}{noun}"
+        rf"(?![ \t]*,?[ \t]*(?:and|or|another|&)(?!\w))(?:,(?=[ \t]))?",
+        lambda m: m.group(1), caption, flags=re.IGNORECASE,
+    )
+
+
+def build_prompt(base_prompt: Optional[str], trigger: Optional[str], failed_captions: List[str],
+                 dop_class: Optional[str] = None) -> str:
     parts = [(base_prompt or DEFAULT_CAPTION_PROMPT).strip()]
     if trigger:
         parts.append(
             "Refer to the main subject only as [trigger] (write that token literally, square "
             "brackets included) instead of naming or identifying who or what it is."
         )
+        if dop_class:
+            parts.append(dop_class_instruction("[trigger]", dop_class))
     # The first attempt sends no earlier caption: shown "the current caption, keep what's
     # correct", models judged nearly all of it correct and echoed it back, so the stuck
     # image got the same caption again. Later attempts list every earlier caption (the
@@ -113,7 +191,7 @@ _WRAPPING_QUOTES = re.compile(r'^\s*["“”\'](.*)["“”\']\s*$', re.DOTALL)
 _CAPTION_LABEL = re.compile(r"^\s*(new\s+)?caption\s*:\s*", re.IGNORECASE)
 
 
-def clean_new_caption(text: str, trigger: Optional[str]) -> str:
+def clean_new_caption(text: str, trigger: Optional[str], dop_class: Optional[str] = None) -> str:
     caption = (text or "").strip()
     caption = _CAPTION_LABEL.sub("", caption)
     m = _WRAPPING_QUOTES.match(caption)
@@ -125,6 +203,8 @@ def clean_new_caption(text: str, trigger: Optional[str]) -> str:
     caption = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
     if not caption:
         raise ValueError("captioner returned an empty caption")
+    if trigger and dop_class:
+        caption = drop_class_noun(caption, trigger, dop_class)
     if trigger and "\n" not in caption:
         # a multi-line caption has a structure a prefix would break; the dataloader
         # still adds the trigger to it at train time
@@ -681,10 +761,11 @@ class RecaptionManager:
         failed = ([h["caption"] for h in entry["history"] if h.get("caption")]
                   if entry["attempts"] > 0 else [])
         trigger = getattr(file_item.dataset_config, "trigger_word", None)
-        prompt = build_prompt(self.base_prompt, trigger, failed)
+        dop_class = dop_class_for(file_item.dataset_config)
+        prompt = build_prompt(self.base_prompt, trigger, failed, dop_class)
         entry["status"] = "pending"
         self._requests.put({"key": key, "path": file_item.path, "prompt": prompt, "trigger": trigger,
-                            "attempt": entry["attempts"] + 1})
+                            "dop_class": dop_class, "attempt": entry["attempts"] + 1})
         self._log(f"[recaption] {os.path.basename(key)}: queued attempt {entry['attempts'] + 1}/{self.cfg.max_attempts}")
         return True
 
@@ -759,7 +840,7 @@ class RecaptionManager:
                 self._log(f"[recaption] {name}: captioning failed ({result['error']})")
             return
         try:
-            caption = clean_new_caption(result["caption"], result.get("trigger"))
+            caption = clean_new_caption(result["caption"], result.get("trigger"), result.get("dop_class"))
         except ValueError as e:
             entry["status"] = "error"
             entry["request_failures"] = entry.get("request_failures", 0) + 1
@@ -890,7 +971,7 @@ class RecaptionManager:
             if req is None or self._closed:
                 self._close_backend()
                 return
-            result = {"key": req["key"], "trigger": req.get("trigger")}
+            result = {"key": req["key"], "trigger": req.get("trigger"), "dop_class": req.get("dop_class")}
             try:
                 backend = self._get_backend()
                 if backend is None:

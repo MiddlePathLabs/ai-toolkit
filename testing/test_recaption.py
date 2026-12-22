@@ -127,6 +127,73 @@ def test_clean_caption_keeps_or_adds_trigger():
         rc.clean_new_caption("  ", "ohwx")
 
 
+def _dop_dc(**kw):
+    return SimpleNamespace(**{"trigger_word": "ohwx", "diff_output_preservation": True,
+                              "diff_output_preservation_class": "woman", **kw})
+
+
+def test_dop_class_follows_the_dataloader_precedence():
+    from toolkit.identity_isolation import IsolationConfig
+
+    isolation = IsolationConfig({"preset": "dop_only", "subjects": [
+        {"folder_path": "x", "trigger": "ohwx", "class_name": "man"}]})
+    assert rc.dop_class_for(_dop_dc()) == "woman"
+    assert rc.dop_class_for(_dop_dc(dop_trigger_map={"OHWX": "man"})) == "man"
+    assert rc.dop_class_for(_dop_dc(dop_trigger_map={"other": "man"})) == "woman"
+    assert rc.dop_class_for(_dop_dc(identity_isolation=isolation)) == "man"
+    assert rc.dop_class_for(_dop_dc(diff_output_preservation=False)) is None
+    assert rc.dop_class_for(_dop_dc(diff_output_preservation_class="")) is None
+    assert rc.dop_class_for(_dop_dc(trigger_word=None)) is None
+    assert rc.dop_class_for(SimpleNamespace(trigger_word="ohwx")) is None
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ("[trigger], an adult woman, stands on a beach", "[trigger] stands on a beach"),
+    ("[trigger], an adult woman with long hair", "[trigger] with long hair"),
+    ("Portrait of ohwx, a young woman.", "Portrait of ohwx."),
+    ("[trigger] woman smiling", "[trigger] smiling"),
+    # token ignored: it goes where the subject is named, not in front
+    ("An adult woman stands on a beach", "[trigger] stands on a beach"),
+    ("A portrait of a woman in red", "A portrait of [trigger] in red"),
+    ("[Scene]\nA lady in red\n[Light]\nsoft", "[Scene]\n[trigger] in red\n[Light]\nsoft"),
+    # other people and extra detail survive
+    ("[trigger] beside another woman", "[trigger] beside another woman"),
+    ("[trigger], a woman and a man at a table", "[trigger], a woman and a man at a table"),
+    ("[trigger], a blonde woman in red", "[trigger], a blonde woman in red"),
+    ("[trigger] in a woman's coat", "[trigger] in a woman's coat"),
+    ("Two chairs. A woman and a second woman", "[trigger], Two chairs. A woman and a second woman"),
+])
+def test_dop_cleanup_drops_only_the_restated_class(raw, expected):
+    assert rc.clean_new_caption(raw, "ohwx", "woman") == expected
+
+
+def test_dop_prompt_only_changes_when_a_class_is_set():
+    assert rc.build_prompt("D.", "ohwx", [], None) == rc.build_prompt("D.", "ohwx", [])
+    assert 'already means "woman"' in rc.build_prompt("D.", "ohwx", [], "woman")
+    assert "already means" not in rc.build_prompt("D.", None, [], "woman")
+
+
+def test_dop_class_reaches_the_prompt_and_the_written_caption(tmp_path):
+    from toolkit.dop_triggers import dop_caption
+
+    path = _image(tmp_path)
+    item = _item(path)
+    item.dataset_config.diff_output_preservation = True
+    item.dataset_config.diff_output_preservation_class = "woman"
+    backend = _FakeBackend(["[trigger], an adult woman, on a beach"])
+    mgr = _manager(tmp_path, backend)
+    watcher = PerImageAdaptiveLR()
+    _mark_stuck(watcher, path, 0.4)
+    mgr.on_window(100, watcher, {path: [item]})
+    _wait_results(mgr)
+    mgr.poll(watcher, {path: [item]})
+    mgr.close()
+    assert 'already means "woman"' in backend.prompts[0]
+    written = (tmp_path / "a.txt").read_text(encoding="utf-8")
+    assert written == "[trigger] on a beach"
+    assert dop_caption(written.replace("[trigger]", "ohwx"), "ohwx", "woman") == "woman on a beach"
+
+
 # ---- storage ---------------------------------------------------------------------------------
 
 def test_sidecar_write_backs_up_once_and_reverts(tmp_path):
@@ -761,3 +828,25 @@ def test_ensure_trigger_counts_literal_tokens_for_any_trigger():
     assert ensure_trigger_in_caption("[name] on a beach", "ohwx") == "[name] on a beach"
     assert ensure_trigger_in_caption("a man on a beach", "ohwx") == "ohwx, a man on a beach"
     assert ensure_trigger_in_caption("ohwx on a beach", "ohwx") == "ohwx on a beach"
+
+
+def test_manual_captioner_leaves_the_dop_class_out(tmp_path):
+    def make(**kw):
+        return rc.build_captioner("OpenAICaptioner", {
+            "model_name_or_path": "m", "api_base_url": "http://127.0.0.1:1", "caption_prompt": "D.", **kw})
+
+    path = _image(tmp_path)
+    saved = tmp_path / "a.txt"
+    cap = make(trigger_word="ohwx", dop_class="woman")
+    assert 'ohwx already means "woman"' in cap.resolve_prompt("D.", path)
+    for raw, expected in [("ohwx, an adult woman, on a beach", "ohwx on a beach"),
+                          ("An adult woman on a beach", "ohwx on a beach"),
+                          ('{"a": "ohwx, a woman"}', '{"a": "ohwx, a woman"}')]:
+        cap.save_caption_for_file(path, raw)
+        assert saved.read_text(encoding="utf-8") == expected
+
+    plain = make(trigger_word="ohwx")
+    assert "already means" not in plain.resolve_prompt("D.", path)
+    plain.save_caption_for_file(path, "ohwx, an adult woman")
+    assert saved.read_text(encoding="utf-8") == "ohwx, an adult woman"
+    assert make(dop_class="woman").resolve_prompt("D.", path) == "D."

@@ -5,6 +5,7 @@ import { createGlobalState } from 'react-global-hooks';
 import { useFromNull } from '@/hooks/useFromNull';
 import { CaptionJobConfig } from '@/types';
 import { defaultCaptionJobConfig } from '@/helpers/captionJobConfig';
+import { findDatasetTrigger } from '@/helpers/datasetTrigger';
 import { objectCopy } from '@/utils/basic';
 import { useNestedState } from '@/utils/hooks';
 import { isMac } from '@/helpers/basic';
@@ -58,36 +59,6 @@ const applyOnlyFiles = (config: CaptionJobConfig, datasetPath: string, onlyFiles
   return config;
 };
 
-const normalizePath = (p: string) =>
-  p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-
-// Trigger word of the most recently updated training job that trains on datasetPath
-// (or a folder inside it). A dataset-level trigger_word wins over the process one.
-export const findDatasetTriggerWord = (jobs: any[], datasetPath: string): string | null => {
-  const target = normalizePath(datasetPath);
-  const sorted = [...jobs].sort(
-    (a, b) => new Date(b.updated_at ?? 0).getTime() - new Date(a.updated_at ?? 0).getTime(),
-  );
-  for (const job of sorted) {
-    let config: any;
-    try {
-      config = JSON.parse(job.job_config);
-    } catch {
-      continue;
-    }
-    for (const process of config?.config?.process ?? []) {
-      for (const dataset of process?.datasets ?? []) {
-        if (typeof dataset?.folder_path !== 'string') continue;
-        const folder = normalizePath(dataset.folder_path);
-        if (folder !== target && !folder.startsWith(`${target}/`)) continue;
-        const trigger = `${dataset.trigger_word ?? process.trigger_word ?? ''}`.trim();
-        if (trigger) return trigger;
-      }
-    }
-  }
-  return null;
-};
-
 export const CaptionDatasetModal: React.FC = () => {
   const [modalInfo, setModalInfo] = captionDatasetModalState.use();
   const [jobConfig, setJobConfig] = useNestedState<CaptionJobConfig>(objectCopy(defaultCaptionJobConfig));
@@ -128,7 +99,7 @@ export const CaptionDatasetModal: React.FC = () => {
     }
   }, [modalInfo]);
 
-  // fresh caption job: prefill the trigger word from the latest training job using this dataset
+  // fresh caption job: prefill the trigger word (and DOP class) from the latest training job using this dataset
   useEffect(() => {
     if (!modalInfo?.datasetPath || modalInfo.jobId || modalInfo.cloneId || modalInfo.onlyFiles) return;
     const datasetPath = modalInfo.datasetPath;
@@ -137,8 +108,10 @@ export const CaptionDatasetModal: React.FC = () => {
       .get('/api/jobs', { params: { job_type: 'train' } })
       .then(res => {
         if (cancelled) return;
-        const trigger = findDatasetTriggerWord(res.data?.jobs ?? [], datasetPath);
-        if (trigger) setJobConfig(trigger, 'config.process[0].caption.trigger_word');
+        const found = findDatasetTrigger(res.data?.jobs ?? [], datasetPath);
+        if (!found) return;
+        setJobConfig(found.trigger, 'config.process[0].caption.trigger_word');
+        if (found.dopClass) setJobConfig(found.dopClass, 'config.process[0].caption.dop_class');
       })
       .catch(error => console.error('Error looking up trigger word:', error));
     return () => {
@@ -153,10 +126,24 @@ export const CaptionDatasetModal: React.FC = () => {
     apiClient
       .get('/api/jobs', { params: { job_ref: datasetPath } })
       .then(res => res.data)
-      .then(data => {
+      .then(async data => {
         if (!data || data.job_type !== 'caption' || !data.job_config) return;
         const previous = JSON.parse(data.job_config) as CaptionJobConfig;
-        if (!previous?.config?.process?.[0]?.caption) return;
+        const caption = previous?.config?.process?.[0]?.caption;
+        if (!caption) return;
+        // the last caption job may predate the DOP class; '' means it was cleared by hand
+        if (caption.trigger_word && caption.dop_class === undefined) {
+          try {
+            const res = await apiClient.get('/api/jobs', { params: { job_type: 'train' } });
+            const found = findDatasetTrigger(res.data?.jobs ?? [], datasetPath);
+            const sameTrigger =
+              ['[trigger]', '<trigger>'].includes(caption.trigger_word.trim().toLowerCase()) ||
+              found?.trigger.toLowerCase() === caption.trigger_word.trim().toLowerCase();
+            if (found?.dopClass && sameTrigger) caption.dop_class = found.dopClass;
+          } catch (error) {
+            console.error('Error looking up DOP class:', error);
+          }
+        }
         setGpuIDs(data.gpu_ids);
         setJobConfig(applyOnlyFiles(previous, datasetPath, files));
       })

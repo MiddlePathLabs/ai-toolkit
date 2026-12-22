@@ -1,6 +1,7 @@
 import asyncio
 from collections import OrderedDict
 
+import json
 import sqlite3
 import os
 import re
@@ -32,23 +33,28 @@ def trigger_word_instruction(trigger: str) -> str:
     )
 
 
+def is_json_caption(caption: str, caption_extension: str = "txt") -> bool:
+    if str(caption_extension).lower().lstrip(".") == "json":
+        return True
+    stripped = caption.strip()
+    if stripped.startswith(("{", "[")) and not stripped.startswith("[trigger]"):
+        try:
+            json.loads(stripped)
+            return True
+        except ValueError:
+            pass
+    return False
+
+
 def ensure_trigger_in_caption(caption: str, trigger: Optional[str], caption_extension: str = "txt") -> str:
     """Prepend the trigger to a plain-text caption that doesn't already contain it.
     Case-sensitive, matching the dataloader's own presence check, so training won't
     add a second copy. Structured (JSON) captions are left untouched."""
     if not trigger or caption is None:
         return caption
-    if str(caption_extension).lower().lstrip(".") == "json":
+    if is_json_caption(caption, caption_extension):
         return caption
     stripped = caption.strip()
-    if stripped.startswith(("{", "[")) and not stripped.startswith("[trigger]"):
-        try:
-            import json
-
-            json.loads(stripped)
-            return caption
-        except ValueError:
-            pass
     from toolkit.trigger_tokens import has_trigger_token
 
     # a literal [trigger]/<trigger>/[name] expands to the trigger word at train time, so it
@@ -113,6 +119,10 @@ class CaptionConfig:
         self.trigger_word: Optional[str] = (
             str(trigger_word).strip() if trigger_word is not None and str(trigger_word).strip() else None
         )
+        # the class DOP swaps the trigger for in training (the UI prefills it when the
+        # training job has DOP on). Captions then leave that noun out: "ohwx, an adult
+        # woman" would become "woman, an adult woman". No effect without a trigger word.
+        self.dop_class: Optional[str] = str(kwargs.get("dop_class", None) or "").strip() or None
 
 
 class BaseCaptioner(BaseExtensionProcess):
@@ -219,6 +229,10 @@ class BaseCaptioner(BaseExtensionProcess):
         trigger = self.caption_config.trigger_word
         if trigger:
             prompt = f"{(prompt or '').rstrip()}\n\n{trigger_word_instruction(trigger)}".lstrip()
+            if self.caption_config.dop_class:
+                from toolkit.recaption import dop_class_instruction
+
+                prompt = f"{prompt}\n\n{dop_class_instruction(trigger, self.caption_config.dop_class)}"
         return prompt
 
     def _expand_caption_tokens(self, prompt: Optional[str], file_path: str) -> Optional[str]:
@@ -240,7 +254,17 @@ class BaseCaptioner(BaseExtensionProcess):
 
         return _CAPTION_TOKEN_RE.sub(sub, prompt)
 
+    def without_dop_class(self, caption: str) -> str:
+        """The caption minus the DOP class noun where it only restates the trigger."""
+        cc = self.caption_config
+        if not caption or not cc.trigger_word or not cc.dop_class or is_json_caption(caption, cc.caption_extension):
+            return caption
+        from toolkit.recaption import drop_class_noun
+
+        return drop_class_noun(caption.strip(), cc.trigger_word, cc.dop_class, insert=cc.trigger_word)
+
     def save_caption_for_file(self, file_path: str, caption: str):
+        caption = self.without_dop_class(caption)
         caption = ensure_trigger_in_caption(
             caption, self.caption_config.trigger_word, self.caption_config.caption_extension
         )

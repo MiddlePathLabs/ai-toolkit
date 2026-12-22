@@ -314,7 +314,9 @@ const docs: { [key: string]: ConfigDoc } = {
         Caption dialog offers for the model you are training: the MiniMax Image preset for MiniMax-H3 models, the
         General (image) prompt for everything else. Anything you type here replaces that preset. Text is always added
         after it: if the dataset has a
-        trigger word, an instruction to call the subject <code>[trigger]</code>; from the second attempt on, the
+        trigger word, an instruction to call the subject <code>[trigger]</code>; with Differential Output Preservation
+        on, an instruction not to also call it by the preservation class (DOP would turn &quot;[trigger], an adult
+        woman&quot; into &quot;woman, an adult woman&quot;), and leftovers of that kind are removed from the result; from the second attempt on, the
         captions that already failed (your original included) with a request not to reuse their wording; and
         &quot;Output only the caption.&quot; The first attempt deliberately leaves your caption out: shown it, models
         copied it back nearly word for word. Those parts drive the retry loop and can&apos;t be turned off.
@@ -1555,6 +1557,18 @@ const docs: { [key: string]: ConfigDoc } = {
         uses this dataset (the dataset&apos;s own trigger word, otherwise the job&apos;s). Training adds the trigger
         word to any caption that lacks it anyway, so the gain here is the subject being named inside the sentence.
         Type <code>[trigger]</code> instead of the word to keep captions correct if you rename the trigger later.
+      </>
+    ),
+  },
+  'config.process[0].caption.dop_class': {
+    title: 'DOP Class',
+    description: (
+      <>
+        For datasets trained with Differential Output Preservation. DOP swaps the trigger word for this class, so a
+        caption like &quot;ohwx, an adult woman&quot; would become &quot;woman, an adult woman&quot;. With the class
+        set, the captioner is told not to call the subject by it, and a leftover such as &quot;, an adult woman&quot;
+        right after the trigger is removed. JSON captions are not edited. This is filled in when the most recent
+        training job using this dataset has DOP on. Leave it blank if you don&apos;t train with DOP.
       </>
     ),
   },
