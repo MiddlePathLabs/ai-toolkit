@@ -39,6 +39,8 @@ import uuid
 from collections import OrderedDict
 from typing import Callable, Dict, Iterable, List, Optional
 
+from toolkit.trigger_tokens import has_trigger_token
+
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 STATE_FILENAME = "recaption_state.json"
 PROPOSAL_SUFFIX = ".recaption_proposal.txt"
@@ -59,15 +61,6 @@ _ARCH_PRESETS = (
     ("minimax_h3", "minimax_image"),
     ("p_h3_image", "minimax_image"),
 )
-
-
-# the dataloader replaces either token with the trigger word (prompt_utils)
-TRIGGER_TOKENS = ("[trigger]", "[name]")
-
-
-def has_trigger_token(caption: str) -> bool:
-    """True when the caption carries a literal trigger token the dataloader expands."""
-    return any(token in caption for token in TRIGGER_TOKENS)
 
 
 def default_prompt_for_arch(arch: Optional[str]) -> str:

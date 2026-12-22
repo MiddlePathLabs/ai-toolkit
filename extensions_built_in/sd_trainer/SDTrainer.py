@@ -62,6 +62,7 @@ from torchvision import transforms
 from diffusers import EMAModel
 import math
 from toolkit.train_tools import precondition_model_outputs_flow_match
+from toolkit.trigger_tokens import replace_trigger_tokens
 from toolkit.models.diffusion_feature_extraction import DiffusionFeatureExtractor, load_dfe
 from toolkit.util.losses import wavelet_loss, stepped_loss, band_loss
 import torch.nn.functional as F
@@ -5063,7 +5064,7 @@ class SDTrainer(BaseSDTrainProcess):
                     prompt_list = batch.get_caption_list()
                     class_name = ''
 
-                    triggers = ['[trigger]', '[name]']
+                    triggers = []
                     remove_tokens = []
 
                     if self.embed_config is not None:
@@ -5083,6 +5084,7 @@ class SDTrainer(BaseSDTrainProcess):
                     for idx, prompt in enumerate(prompt_list):
                         for remove_token in remove_tokens:
                             prompt = prompt.replace(remove_token, '')
+                        prompt = replace_trigger_tokens(prompt, class_name)
                         for trigger in triggers:
                             prompt = prompt.replace(trigger, class_name)
                         prompt_list[idx] = prompt

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from safetensors.torch import save_file
 
 from toolkit.metadata import get_meta_for_safetensors
+from toolkit.trigger_tokens import replace_trigger_tokens
 
 if TYPE_CHECKING:
     from toolkit.stable_diffusion_model import StableDiffusion
@@ -146,19 +147,12 @@ class Embedding:
     def inject_embedding_to_prompt(self, prompt, expand_token=False, to_replace_list=None, add_if_not_present=True):
         output_prompt = prompt
         embedding_tokens = self.embedding_tokens[0]  # shoudl be the same
-        default_replacements = ["[name]", "[trigger]"]
 
         replace_with = embedding_tokens if expand_token else self.trigger
-        if to_replace_list is None:
-            to_replace_list = default_replacements
-        else:
-            to_replace_list += default_replacements
+        output_prompt = replace_trigger_tokens(output_prompt, replace_with)
 
-        # remove duplicates
-        to_replace_list = list(set(to_replace_list))
-
-        # replace them all
-        for to_replace in to_replace_list:
+        # replace any extra tokens the caller asked for
+        for to_replace in set(to_replace_list or []):
             # replace it
             output_prompt = output_prompt.replace(to_replace, replace_with)
 

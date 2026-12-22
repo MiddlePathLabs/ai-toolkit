@@ -8,6 +8,7 @@ from toolkit.models.clip_fusion import ZipperBlock
 from toolkit.models.zipper_resampler import ZipperModule
 from toolkit.prompt_utils import PromptEmbeds
 from toolkit.train_tools import get_torch_dtype
+from toolkit.trigger_tokens import replace_trigger_tokens
 
 if TYPE_CHECKING:
     from toolkit.stable_diffusion_model import StableDiffusion
@@ -349,19 +350,12 @@ class ClipVisionAdapter(torch.nn.Module):
     def inject_trigger_into_prompt(self, prompt, expand_token=False, to_replace_list=None, add_if_not_present=True):
         output_prompt = prompt
         embedding_tokens = self.embedding_tokens[0]  # shoudl be the same
-        default_replacements = ["[name]", "[trigger]"]
 
         replace_with = embedding_tokens if expand_token else self.trigger
-        if to_replace_list is None:
-            to_replace_list = default_replacements
-        else:
-            to_replace_list += default_replacements
+        output_prompt = replace_trigger_tokens(output_prompt, replace_with)
 
-        # remove duplicates
-        to_replace_list = list(set(to_replace_list))
-
-        # replace them all
-        for to_replace in to_replace_list:
+        # replace any extra tokens the caller asked for
+        for to_replace in set(to_replace_list or []):
             # replace it
             output_prompt = output_prompt.replace(to_replace, replace_with)
 
@@ -383,9 +377,10 @@ class ClipVisionAdapter(torch.nn.Module):
         output_prompt = prompt
         embedding_tokens = self.embedding_tokens[0]  # shoudl be the same
 
-        default_replacements = ["[name]", "[trigger]", embedding_tokens, self.trigger]
+        default_replacements = [embedding_tokens, self.trigger]
 
         replace_with = self.config.trigger_class_name
+        output_prompt = replace_trigger_tokens(output_prompt, replace_with)
         to_replace_list = default_replacements
 
         # remove duplicates

@@ -49,9 +49,9 @@ def ensure_trigger_in_caption(caption: str, trigger: Optional[str], caption_exte
             return caption
         except ValueError:
             pass
-    from toolkit.recaption import has_trigger_token
+    from toolkit.trigger_tokens import has_trigger_token
 
-    # a literal [trigger]/[name] expands to the trigger word at train time, so it
+    # a literal [trigger]/<trigger>/[name] expands to the trigger word at train time, so it
     # counts as present whatever trigger word is set
     if trigger in caption or has_trigger_token(caption):
         return caption

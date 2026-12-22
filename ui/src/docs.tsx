@@ -81,13 +81,13 @@ const docs: { [key: string]: ConfigDoc } = {
         When using a trigger word, If your captions do not contain the trigger word, it will be added automatically the
         beginning of the caption. If you do not have captions, the caption will become just the trigger word. If you
         want to have variable trigger words in your captions to put it in different spots, you can use the{' '}
-        <code>{'[trigger]'}</code> placeholder in your captions. This will be automatically replaced with your trigger
+        <code>{'[trigger]'}</code> or <code>{'<trigger>'}</code> placeholder (any letter case) in your captions. This will be automatically replaced with your trigger
         word.
         <br />
         <br />
         Trigger words will not automatically be added to your test prompts, so you will need to either add your trigger
         word manually or use the
-        <code>{'[trigger]'}</code> placeholder in your test prompts as well.
+        <code>{'[trigger]'}</code> or <code>{'<trigger>'}</code> placeholder in your test prompts as well.
       </>
     ),
   },

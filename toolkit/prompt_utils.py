@@ -8,6 +8,7 @@ import random
 
 from toolkit.safetensors_cache import atomic_save_file as _atomic_save_safetensors
 from toolkit.train_tools import get_torch_dtype
+from toolkit.trigger_tokens import replace_trigger_tokens
 import itertools
 from safetensors import safe_open
 from toolkit.advanced_prompt_embeds import AdvancedPromptEmbeds
@@ -715,19 +716,12 @@ def inject_trigger_into_prompt(prompt, trigger=None, to_replace_list=None, add_i
         # process as empty string to remove any [trigger] tokens
         trigger = ''
     output_prompt = prompt
-    default_replacements = ["[name]", "[trigger]"]
 
     replace_with = trigger
-    if to_replace_list is None:
-        to_replace_list = default_replacements
-    else:
-        to_replace_list += default_replacements
+    output_prompt = replace_trigger_tokens(output_prompt, replace_with)
 
-    # remove duplicates
-    to_replace_list = list(set(to_replace_list))
-
-    # replace them all
-    for to_replace in to_replace_list:
+    # replace any extra tokens the caller asked for
+    for to_replace in set(to_replace_list or []):
         # replace it
         output_prompt = output_prompt.replace(to_replace, replace_with)
 

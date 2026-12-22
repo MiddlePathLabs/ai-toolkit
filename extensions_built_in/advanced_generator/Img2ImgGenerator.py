@@ -21,6 +21,7 @@ import torch
 from jobs.process import BaseExtensionProcess
 from toolkit.data_loader import get_dataloader_from_datasets
 from toolkit.train_tools import get_torch_dtype
+from toolkit.trigger_tokens import replace_trigger_tokens
 from controlnet_aux.midas import MidasDetector
 from diffusers.utils import load_image
 from torchvision.transforms import ToTensor
@@ -157,7 +158,7 @@ class Img2ImgGenerator(BaseExtensionProcess):
 
                 caption = batch.get_caption_list()[0]
                 if self.generate_config.trigger_word is not None:
-                    caption = caption.replace('[trigger]', self.generate_config.trigger_word)
+                    caption = replace_trigger_tokens(caption, self.generate_config.trigger_word)
 
                 img: torch.Tensor = batch.tensor.clone()
                 image = self.to_pil(img)
