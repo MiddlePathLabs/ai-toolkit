@@ -6,6 +6,7 @@ import json
 import random
 import shutil
 from collections import OrderedDict
+import math
 import os
 import time
 import re
@@ -175,10 +176,38 @@ def _is_out_of_memory(error: BaseException) -> bool:
     return isinstance(error, RuntimeError) and "out of memory" in str(error).lower()
 
 
+# A one-off non-finite loss costs its own step; this many in a row means the run is broken.
+MAX_CONSECUTIVE_NONFINITE = 3
+
+
+def _batch_file_names(batch_list) -> str:
+    """The files of a step's batches, for a log line."""
+    names = [
+        os.path.basename(str(item.path))
+        for batch in batch_list if batch is not None
+        for item in (getattr(batch, "file_items", None) or [])
+        if getattr(item, "path", None)
+    ]
+    if not names:
+        return "unknown"
+    extra = f" (+{len(names) - 8} more)" if len(names) > 8 else ""
+    return ", ".join(names[:8]) + extra
+
+
+def _without_nonfinite(logs) -> dict:
+    """Pending log values without NaN / inf, which a skipped step may have left behind."""
+    return {
+        key: value for key, value in (logs or {}).items()
+        if not (isinstance(value, float) and not math.isfinite(value))
+    }
+
+
 class BaseSDTrainProcess(BaseTrainProcess):
     # True on trainers whose hook_train_loop opens the optimizer runtime window
     # (see _open_optimizer_runtime_window); category_stop anchor mode needs it
     supports_category_anchor = False
+    num_consecutive_nonfinite = 0
+    num_nonfinite_steps = 0
 
     def __init__(self, process_id: int, job, config: OrderedDict, custom_pipeline=None):
         # Admission can import the package without Hugging Face. Enable the
@@ -5111,6 +5140,7 @@ class BaseSDTrainProcess(BaseTrainProcess):
             if self.torch_profiler is not None:
                 self.torch_profiler.start()
             did_oom = False
+            nonfinite_error = None
             loss_dict = None
             if self.record_loss_examples:
                 self.loss_report_rows = []
@@ -5124,7 +5154,14 @@ class BaseSDTrainProcess(BaseTrainProcess):
                     did_oom = True
                 else:
                     raise  # not an OOM; surface real errors
-            if did_oom:
+            except FloatingPointError as e:
+                # raised before this loss's backward, so it never reaches the weights. Other ranks
+                # may not have skipped, and would wait for this one's gradients forever.
+                if getattr(self.accelerator, "num_processes", 1) > 1:
+                    raise
+                nonfinite_error = str(e)
+            step_failed = did_oom or nonfinite_error is not None
+            if step_failed:
                 self.hook_train_loop_oom()
                 self._adaptive_lr_members = {}
                 if self.optimizer_runtime is not None:
@@ -5136,10 +5173,19 @@ class BaseSDTrainProcess(BaseTrainProcess):
                     print_acc("[oom-recovery] re-enabling trainable network")
                     self.network.is_active = True
 
-
-                self.num_consecutive_oom += 1
-                if self.num_consecutive_oom > 3:
-                    raise RuntimeError("OOM during training step 3 times in a row, aborting training")
+                if did_oom:
+                    self.num_consecutive_oom += 1
+                    if self.num_consecutive_oom > 3:
+                        raise RuntimeError("OOM during training step 3 times in a row, aborting training")
+                else:
+                    self.num_consecutive_nonfinite += 1
+                    self.num_nonfinite_steps += 1
+                    if self.num_consecutive_nonfinite > MAX_CONSECUTIVE_NONFINITE:
+                        raise FloatingPointError(
+                            f"{nonfinite_error} ({self.num_consecutive_nonfinite} steps in a row, "
+                            f"aborting training; last batch: {_batch_file_names(batch_list)})"
+                        )
+                    self.additional_logs = _without_nonfinite(self.additional_logs)
                 optimizer.zero_grad(set_to_none=True)
                 clear_optimizer_gradients(optimizer)
                 self._optimizer_window_active = False
@@ -5147,15 +5193,24 @@ class BaseSDTrainProcess(BaseTrainProcess):
                 self._window_has_objective = False
                 self._last_optimizer_update_success = False
                 self._last_optimizer_update_skipped = False
-                torch.cuda.ipc_collect()
                 # skip this step and keep going
-                print_acc("")
-                print_acc("################################################")
-                print_acc(f"# OOM during training step, skipping batch {self.num_consecutive_oom}/3 #")
-                print_acc("################################################")
-                print_acc("")
+                if did_oom:
+                    torch.cuda.ipc_collect()
+                    print_acc("")
+                    print_acc("################################################")
+                    print_acc(f"# OOM during training step, skipping batch {self.num_consecutive_oom}/3 #")
+                    print_acc("################################################")
+                    print_acc("")
+                else:
+                    print_acc(
+                        f"\n[nonfinite] step {self.step_num} skipped: {nonfinite_error}. "
+                        f"Files: {_batch_file_names(batch_list)}. "
+                        f"{self.num_consecutive_nonfinite}/{MAX_CONSECUTIVE_NONFINITE} in a row, "
+                        f"{self.num_nonfinite_steps} this run. An isolated one is harmless."
+                    )
             else:
                 self.num_consecutive_oom = 0
+                self.num_consecutive_nonfinite = 0
             if self.torch_profiler is not None:
                 torch.cuda.synchronize()  # Make sure all CUDA ops are done
                 self.torch_profiler.stop()
@@ -5169,7 +5224,7 @@ class BaseSDTrainProcess(BaseTrainProcess):
                 is_save_step = not pending_interval_save
 
             # run validation before any possible sampling/logging for this step
-            if not did_oom and self.train_config.validation_config is not None:
+            if not step_failed and self.train_config.validation_config is not None:
                 val_config = self.train_config.validation_config
                 is_validate_step = (
                     self.step_num == self.start_step
@@ -5191,7 +5246,7 @@ class BaseSDTrainProcess(BaseTrainProcess):
                 # torch.cuda.empty_cache()
                 # if optimizer has get_lrs method, then use it
                 learning_rate = 0.0
-                if not did_oom and loss_dict is not None:
+                if not step_failed and loss_dict is not None:
                     if hasattr(optimizer, 'get_avg_learning_rate'):
                         learning_rate = optimizer.get_avg_learning_rate()
                     elif hasattr(optimizer, 'get_learning_rates'):
@@ -5337,7 +5392,7 @@ class BaseSDTrainProcess(BaseTrainProcess):
                             self.logger.log({
                                 'learning_rate': learning_rate,
                             })
-                            for key, value in loss_dict.items():
+                            for key, value in (loss_dict or {}).items():
                                 self.logger.log({
                                     key if key.startswith('lr_') else f'loss/{key}': value,
                                 })
@@ -5358,7 +5413,7 @@ class BaseSDTrainProcess(BaseTrainProcess):
                 if self.accelerator.is_main_process:
                     with self.timer('commit_logger'):
                         if self.loss_report_rows is not None:
-                            if not did_oom and loss_dict is not None:
+                            if not step_failed and loss_dict is not None:
                                 self.logger.log_training_examples(self.loss_report_rows)
                             self.loss_report_rows = None
                         self.logger.commit(step=self.step_num)

@@ -1,5 +1,7 @@
-"""Exercise production OOM recovery and telemetry flush without model imports."""
+"""Exercise production OOM / non-finite step recovery and telemetry flush without model imports."""
 import ast
+import math
+import os
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -66,7 +68,7 @@ def telemetry_runtime():
     )
 
     base_node = _class_node("jobs/process/BaseSDTrainProcess.py", "BaseSDTrainProcess")
-    # Preserve the actual exception classification and complete OOM recovery block.
+    # Preserve the actual exception classification and complete recovery block.
     attempt = next(
         node for node in ast.walk(base_node)
         if isinstance(node, ast.Try)
@@ -78,8 +80,22 @@ def telemetry_runtime():
     recovery = next(
         node for node in ast.walk(base_node)
         if isinstance(node, ast.If) and isinstance(node.test, ast.Name)
-        and node.test.id == "did_oom"
+        and node.test.id == "step_failed"
     )
+    classify = next(
+        node for node in ast.walk(base_node)
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+        and node.targets[0].id == "step_failed"
+    )
+    # the module-level helpers the recovery block calls
+    base_tree = ast.parse((ROOT / "jobs/process/BaseSDTrainProcess.py").read_text(encoding="utf-8"))
+    helpers = [
+        node for node in base_tree.body
+        if (isinstance(node, ast.FunctionDef) and node.name in ("_batch_file_names", "_without_nonfinite"))
+        or (isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == "MAX_CONSECUTIVE_NONFINITE")
+    ]
+    namespace.update(math=math, os=os, printed=[])
+    exec(compile(ast.Module(body=helpers, type_ignores=[]), "<recovery helpers>", "exec"), namespace)
 
     class OutOfMemoryError(RuntimeError):
         pass
@@ -88,12 +104,12 @@ def telemetry_runtime():
         torch=SimpleNamespace(cuda=SimpleNamespace(
             OutOfMemoryError=OutOfMemoryError, ipc_collect=lambda: None,
         )),
-        print_acc=lambda *_args: None,
+        print_acc=lambda *args: namespace["printed"].append(" ".join(map(str, args))),
         clear_optimizer_gradients=lambda optimizer: optimizer.clear_calls.append(True),
     )
-    initialize = ast.parse("did_oom = False\nloss_dict = None").body
+    initialize = ast.parse("did_oom = False\nnonfinite_error = None\nloss_dict = None").body
     run_attempt = _compile_function(
-        "run_attempt", initialize + [attempt, recovery],
+        "run_attempt", initialize + [attempt, classify, recovery],
         ["self", "optimizer", "batch_list"], namespace,
     )
     trainer = trainer_type()
@@ -110,6 +126,11 @@ def telemetry_runtime():
     trainer.optimizer_runtime = None
     trainer.network = None
     trainer.num_consecutive_oom = 0
+    trainer.num_consecutive_nonfinite = 0
+    trainer.num_nonfinite_steps = 0
+    trainer.step_num = 7
+    trainer.additional_logs = {}
+    trainer.printed = namespace["printed"]
     trainer._reset_routing_window = lambda: None
     optimizer = SimpleNamespace(clear_calls=[], zero_calls=[])
     optimizer.zero_grad = lambda **kwargs: optimizer.zero_calls.append(kwargs)
@@ -220,3 +241,64 @@ def test_unexpected_training_exception_propagates(telemetry_runtime):
     assert raised.value is error
     assert trainer.optimizer.zero_calls == []
     assert trainer.logger.payloads == []
+
+
+def _nonfinite(_batch_list):
+    raise FloatingPointError("nonfinite visual objective for an eligible sample")
+
+
+def _batches(*paths):
+    return [SimpleNamespace(file_items=[SimpleNamespace(path=path) for path in paths]), None]
+
+
+def test_one_nonfinite_step_is_skipped_and_discards_its_window(telemetry_runtime):
+    trainer, run_attempt, _ = telemetry_runtime
+    _append_metrics(trainer, 99.0)
+    trainer._optimizer_window_active = True
+    trainer._window_sample_total = 8
+    trainer._window_has_objective = True
+    trainer._last_optimizer_update_success = True
+    trainer._adaptive_lr_members = {"discarded": 1.0}
+    trainer.additional_logs = {"loss/normal": float("nan"), "loss/dfe": float("inf"), "kept": 0.5, "count": 3}
+    trainer.hook_train_loop = _nonfinite
+
+    run_attempt(trainer, trainer.optimizer, _batches("/data/a.png", "/data/b.png"))
+
+    assert not trainer._optimizer_window_active
+    assert trainer._window_sample_total == 0
+    assert not trainer._window_has_objective
+    assert not trainer._last_optimizer_update_success
+    assert trainer._adaptive_lr_members == {}
+    assert trainer._metric_buffer.flush_scalars() == {}
+    assert trainer.additional_logs == {"kept": 0.5, "count": 3}
+    assert trainer.optimizer.zero_calls == [{"set_to_none": True}]
+    assert trainer.optimizer.clear_calls == [True]
+    assert trainer.num_consecutive_oom == 0
+    assert "step 7 skipped" in trainer.printed[-1] and "a.png, b.png" in trainer.printed[-1]
+
+
+def test_repeated_nonfinite_steps_abort_but_a_good_step_resets_the_count(telemetry_runtime):
+    trainer, run_attempt, _ = telemetry_runtime
+
+    def attempt(hook):
+        trainer.hook_train_loop = hook
+        run_attempt(trainer, trainer.optimizer, _batches("/data/bad.png"))
+
+    for _ in range(3):
+        attempt(_nonfinite)
+    attempt(lambda _batch_list: {"loss": 1.0})
+    assert trainer.num_consecutive_nonfinite == 0
+    for _ in range(3):
+        attempt(_nonfinite)
+    with pytest.raises(FloatingPointError, match=r"visual objective.*4 steps in a row.*bad\.png"):
+        attempt(_nonfinite)
+    assert trainer.num_nonfinite_steps == 7
+
+
+def test_nonfinite_step_still_raises_with_several_processes(telemetry_runtime):
+    trainer, run_attempt, _ = telemetry_runtime
+    trainer.accelerator.num_processes = 2
+    trainer.hook_train_loop = _nonfinite
+    with pytest.raises(FloatingPointError, match="visual objective"):
+        run_attempt(trainer, trainer.optimizer, [])
+    assert trainer.optimizer.zero_calls == []

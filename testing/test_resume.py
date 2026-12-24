@@ -697,6 +697,62 @@ def test_production_interval_waits_for_complete_accumulation_boundary(tmp_path):
     assert not (tmp_path / "resume_cpu_trajectory_ema_000000004.safetensors").exists()
 
 
+def _nonfinite_on(host, bad_calls):
+    """Make the given train_single_accumulation calls (0-based) raise as a NaN loss does."""
+    host.network.is_active = True
+    real = host.train_single_accumulation
+    weights = []
+
+    def train_single(batch, accum_scale=1.0):
+        weights.append(host.params[0].detach().clone())
+        if len(weights) - 1 in bad_calls:
+            raise FloatingPointError("nonfinite diffusion objective")
+        return real(batch, accum_scale=accum_scale)
+
+    host.train_single_accumulation = train_single
+    return weights
+
+
+@pytest.mark.parametrize("log_every", [0, None])
+def test_production_loop_skips_one_nonfinite_step_and_delays_its_save(tmp_path, log_every):
+    model, optimizer, scheduler, loader = _new_run(tmp_path, 517)
+    host = _loop_host(tmp_path, model, optimizer, scheduler, loader, resume_mode="continue")
+    host.logging_config.log_every = log_every
+    host.logger.log = lambda *_args: None
+    weights = _nonfinite_on(host, {2})
+    _run_loop(host)
+    assert host.step_num == 6 and host.completed_update_id == 5
+    assert host.num_nonfinite_steps == 1 and host.num_consecutive_nonfinite == 0
+    torch.testing.assert_close(weights[2], weights[3], rtol=0, atol=0)  # the skipped step changed nothing
+    assert not torch.equal(weights[3], weights[4])  # and training went on
+    assert torch.isfinite(model.weight).all()
+    # step 2's save waited for the next real update
+    assert not (tmp_path / "resume_cpu_trajectory_ema_000000002.safetensors").exists()
+    assert (tmp_path / "resume_cpu_trajectory_ema_000000003.safetensors").exists()
+
+
+def test_production_loop_drops_an_accumulation_window_with_a_nonfinite_loss(tmp_path):
+    model, optimizer, scheduler, loader = _new_run(tmp_path, 517)
+    host = _loop_host(tmp_path, model, optimizer, scheduler, loader, resume_mode="continue")
+    host.train_config.gradient_accumulation_steps = 3
+    weights = _nonfinite_on(host, {1})
+    _run_loop(host)
+    assert host.step_num == 6 and host.completed_update_id == 2
+    # the window restarts after the bad micro-batch, so its first update holds step 2 alone
+    assert torch.equal(weights[0], weights[2]) and not torch.equal(weights[2], weights[3])
+    assert not host._optimizer_window_active
+
+
+def test_production_loop_aborts_when_every_loss_is_nonfinite(tmp_path):
+    model, optimizer, scheduler, loader = _new_run(tmp_path, 517)
+    host = _loop_host(tmp_path, model, optimizer, scheduler, loader, resume_mode="continue")
+    _nonfinite_on(host, set(range(6)))
+    with pytest.raises(FloatingPointError, match="4 steps in a row"):
+        _run_loop(host)
+    assert host.completed_update_id == 0
+    assert not list(tmp_path.glob("*.safetensors"))
+
+
 @pytest.mark.parametrize(
     "field,value",
     [
