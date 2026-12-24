@@ -57,6 +57,36 @@ export default function DatasetPage({ params }: { params: Promise<{ datasetName:
     wasAutoCaptioning.current = isAutoCaptioning;
   }, [isAutoCaptioning]);
 
+  // The files with no caption (no caption file, or an empty one) for the chosen variant.
+  // A snapshot: a file captioned while the filter is on stays in view until the next scan.
+  const [uncaptioned, setUncaptioned] = useState<Set<string>>(new Set());
+  const [showUncaptioned, setShowUncaptioned] = useState(false);
+  const uncaptionedReqId = useRef(0);
+  const scanUncaptioned = useCallback(() => {
+    const id = ++uncaptionedReqId.current;
+    return apiClient
+      .post('/api/datasets/uncaptioned', { datasetName, ext: captionExt })
+      .then((res: any) => {
+        if (id !== uncaptionedReqId.current) return;
+        const { root, images } = res.data;
+        setUncaptioned(new Set<string>(images.map((subPath: string) => root + subPath)));
+        if (images.length === 0) setShowUncaptioned(false);
+      })
+      .catch(error => {
+        if (id !== uncaptionedReqId.current) return;
+        console.error('Error finding files without a caption:', error);
+        setUncaptioned(new Set());
+        setShowUncaptioned(false);
+      });
+  }, [datasetName, captionExt]);
+  useEffect(() => {
+    scanUncaptioned();
+  }, [scanUncaptioned, captionExtScanKey]);
+  const toggleUncaptioned = () => {
+    setShowUncaptioned(on => !on);
+    scanUncaptioned(); // captions may have been edited since the last scan
+  };
+
   // rescanCaptions is false on first load: CaptionExtSelect already scans on mount
   const refreshImageList = (dbName: string, rescanCaptions = true) => {
     if (rescanCaptions) setCaptionExtScanKey(k => k + 1);
@@ -85,7 +115,11 @@ export default function DatasetPage({ params }: { params: Promise<{ datasetName:
   };
   useOpenImagesModalOnDrag(datasetName, () => refreshImageList(datasetName));
 
-  const imgPaths = useMemo(() => imgList.map(img => img.img_path), [imgList]);
+  const shownList = useMemo(
+    () => (showUncaptioned ? imgList.filter(img => uncaptioned.has(img.img_path)) : imgList),
+    [imgList, showUncaptioned, uncaptioned],
+  );
+  const imgPaths = useMemo(() => shownList.map(img => img.img_path), [shownList]);
 
   useEffect(() => {
     if (datasetName) {
@@ -208,14 +242,31 @@ export default function DatasetPage({ params }: { params: Promise<{ datasetName:
         style={{ bottom: `${captionBarHeight}px` }}
       >
         {PageInfoContent}
+        {status === 'success' && imgList.length > 0 && (uncaptioned.size > 0 || showUncaptioned) && (
+          <button
+            type="button"
+            aria-pressed={showUncaptioned}
+            onClick={toggleUncaptioned}
+            className={`mb-3 inline-flex items-center rounded-full px-3 py-1 text-sm font-medium whitespace-nowrap focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400 ${
+              showUncaptioned ? 'bg-blue-600 text-white' : 'bg-slate-700 text-gray-200 hover:bg-slate-600'
+            }`}
+            title={
+              showUncaptioned
+                ? 'Show every file again'
+                : `Show only the files that still need a .${captionExt} caption: no caption file, or an empty one`
+            }
+          >
+            {uncaptioned.size.toLocaleString()} without a caption
+          </button>
+        )}
         {status === 'success' && imgList.length > 0 && scrollParent && (
           <VirtuosoGrid
-            totalCount={imgList.length}
+            totalCount={shownList.length}
             customScrollParent={scrollParent}
             overscan={400}
             listClassName="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4"
             itemContent={index => {
-              const img = imgList[index];
+              const img = shownList[index];
               if (!img) return null;
               return (
                 <DatasetImageCard
@@ -236,7 +287,7 @@ export default function DatasetPage({ params }: { params: Promise<{ datasetName:
                 />
               );
             }}
-            computeItemKey={index => imgList[index]?.img_path ?? index}
+            computeItemKey={index => shownList[index]?.img_path ?? index}
           />
         )}
         {/* Baseline gap below the last row of cards. The caption bar itself is handled by
