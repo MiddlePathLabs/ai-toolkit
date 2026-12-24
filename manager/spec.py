@@ -60,8 +60,8 @@ from .util import REPO_ROOT
 # retention under gradient checkpointing — measured on our 5090 krea2 harness,
 # eager 2.552 -> 2.45 s/it and block-compile 1.954 -> 1.862 s/it. torchaudio
 # stayed on the maintenance line (2.11.1, pure-python wheel, torch-agnostic).
-# Windows flash-attn prebuilts for cu134/torch2.15 are at release v1.6.1; no
-# linux cu134 torch2.15 prebuilts existed at move time (optional → warn+skip).
+# flash-attn prebuilts for cu134/torch2.15: Windows at release v1.6.1, linux
+# x86_64 at v1.5.0. No NATTEN cu134/torch2.15 wheels (optional → warn+skip).
 TORCH = {"torch": "2.15.0", "torchvision": "0.29.2", "torchaudio": "2.11.1"}
 TORCH_TAG = "2.15"  # as it appears in flash-attn / natten wheel names
 
@@ -84,12 +84,11 @@ _FA_BASE = (
 )
 # (os, arch) -> (release tag, wheel platform tag) — tags are per torch
 # version. windows x86_64 carries the cu134/torch2.15 build (v1.6.1, verified
-# 2026-11-07: flash_attn-2.8.3+cu134torch2.15-cp312-win_amd64.whl); the linux
-# entries still point at torch2.13-era tags — no cu134 torch2.15 linux prebuilts
-# existed at move time, so on linux the URL 404s and flash-attn is skipped
-# (optional_packages only warn).
+# 2026-11-07: flash_attn-2.8.3+cu134torch2.15-cp312-win_amd64.whl); linux x86_64
+# carries it at v1.5.0. linux aarch64 still points at a torch2.13-era tag, so the
+# URL 404s there and flash-attn is skipped (optional_packages only warn).
 _FA_BUILDS = {
-    ("linux", "x86_64"): ("v0.9.47", "manylinux_2_24_x86_64.manylinux_2_28_x86_64"),
+    ("linux", "x86_64"): ("v1.5.0", "manylinux_2_24_x86_64.manylinux_2_28_x86_64"),
     ("linux", "aarch64"): ("v0.9.48", "manylinux_2_34_aarch64"),
     ("windows", "x86_64"): ("v1.6.1", "win_amd64"),
 }
@@ -341,8 +340,10 @@ def _cuda_spec(detection):
         optional.append(fa_url)
 
     if os_name == "linux":
-        optional.append(_natten_pin(flavor))
-        find_links.append(NATTEN_FIND_LINKS)
+        # NATTEN has no torch 2.15 wheels and its index (whl.natten.org) now
+        # 404s; a dead --find-links URL fails the whole requirements install.
+        # Restore _natten_pin + NATTEN_FIND_LINKS once both are back.
+        notes = notes + ["NATTEN has no wheels for this torch - skipping it."]
     elif os_name == "windows":
         extras = _WIN_HELPERS + extras + [TRITON_WINDOWS]
         notes = notes + ["NATTEN has no Windows wheels — skipping it."]
