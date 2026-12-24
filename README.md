@@ -56,6 +56,12 @@ Measured on an RTX 5090 (Krea 2, convrot8, rank 16, batch size 1, torch 2.15): t
 
 Mutually exclusive with the accelerated ConvRot8 paths — rejected at config validation before any model load: `convrot8_backward: w8a8` hard-segfaults inside the first training step (the W8A8 helper's nested compiled transpose inside the block-compiled backward), and `convrot8_backend: comfy_kitchen` raises a checkpoint `CheckpointError` (its forward returns different tensor metadata between the checkpoint forward and the recompute pass). Validated with native ConvRot8 only.
 
+### No padding when nothing is padded (Krea 2)
+
+Krea 2 pads its text + image sequence to a multiple of 256 tokens and passes a dense attention mask. When every token in the batch is real (always at batch size 1, otherwise when all captions have the same length), both are now skipped; the output matches the padded path within rounding. The padding stays for mixed caption lengths, isolated or cached references, and `compile: true` with `compile_dynamic: false`, which needs fixed shapes. There is no setting to turn on. Adapted from Fizgig.
+
+Measured on forward + backward with random weights, the real block width and 14 of the 28 blocks, batch size 1, captions of 40–300 tokens: at 1024² 6.7% faster eager (RTX PRO 6000) and 3.3% faster block-compiled (RTX 5090); at 512² 4.6% and about the same. No recompiles on new caption lengths after warmup. Not yet measured on a full training run.
+
 ### Perceptual anchor training (Krea 2, Qwen-Image 2.1)
 
 Auxiliary losses that can anchor a LoRA to structural ground truth; they do not guarantee identity/geometry usefulness without the required model weights and runtime evidence. Each anchor can be enabled independently only when its dependency/admission gate is satisfied, with per-dataset weight and timestep-range overrides (`*_loss_weight`, `*_loss_min_t/max_t`):
@@ -283,6 +289,9 @@ Measured behaviour from [kohya-ss/musubi-tuner](https://github.com/kohya-ss/musu
 - Preview configuration and generation preserve the training Python RNG, including `seed: -1`, first samples and failures; generation also preserves the Torch RNG. Changing preview prompt count does not shift subsequent training RNG draws.
 - Training-step OOM recovery discards pending display-only scalar metrics, identity/depth/body-shape/diffusion timestep bins and step diagnostics before the next telemetry flush. Loss computation is unchanged.
 - UI: the sample comparison dialog can load another job and align panes by training step; a missing step stays empty. The Samples tab is a step-ordered matrix (see `ui/README.md`).
+- A training step whose loss is NaN or infinite is skipped before it reaches the weights, and the log names its files; the fourth in a row stops the run. Multi-GPU (multi-process) runs still stop on the first one.
+- Public Hugging Face downloads in caption and recaption jobs also survive an expired saved login: a refused request is tried once more without it. Gated and private repos still need `hf auth login`.
+- UI: the dataset page has an "N without a caption" filter showing only files whose caption (for the selected caption type) is missing, empty or whitespace. A file you caption stays in view until the next scan.
 - UI: a "Stop After Save" action on a running job saves a fully resumable checkpoint at the next step end and then shuts down gracefully.
 - `train.max_grad_norm <= 0` disables gradient clipping (it previously zeroed every gradient).
 - UI settings **offline mode** — starts jobs with `HF_HUB_OFFLINE=1`.

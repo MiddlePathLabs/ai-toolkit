@@ -1464,7 +1464,7 @@ const docs: { [key: string]: ConfigDoc } = {
   'model.compile_dynamic': {
     title: 'Compile Dynamic',
     summary: 'Experimental support for varying shapes in compiled graphs.',
-    description: 'Dynamic shapes can trigger recompiles and state contamination. Use only with a scoped model smoke; sequential trainer/global-state behavior remains an acceptance gate. In YAML, "seq" keeps every size static except the sequence length, which each compiled block marks dynamic before its call (fewer recompiles across buckets and caption lengths; block compile only).',
+    description: 'Dynamic shapes can trigger recompiles and state contamination. Use only with a scoped model smoke; sequential trainer/global-state behavior remains an acceptance gate. In YAML, "seq" keeps every size static except the sequence length, which each compiled block marks dynamic before its call (fewer recompiles across buckets and caption lengths; block compile only). Krea 2 skips its 256-token padding and attention mask when no caption in the batch is padded (always at batch size 1), which is a few percent faster at 1024px. With this off and compile on, it keeps the padding, so shapes stay fixed.',
   },
   'model.cache_size_limit': {
     title: 'Compile Cache Limit',
