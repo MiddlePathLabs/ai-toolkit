@@ -204,3 +204,14 @@ import toolkit.hf_token_retry
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_a_captioner_installs_the_retry(monkeypatch):
+    """Caption jobs and the recaption worker have no training job in their process."""
+    from extensions_built_in.captioner import BaseCaptioner as captioner_module
+    from toolkit.recaption import build_captioner
+
+    installed = []
+    monkeypatch.setattr(captioner_module, "install_hf_token_retry", lambda: installed.append(True))
+    build_captioner("OpenAICaptioner", {"api_base_url": "http://127.0.0.1:1", "model_name_or_path": "test"})
+    assert installed == [True]

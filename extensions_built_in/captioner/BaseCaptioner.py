@@ -17,6 +17,7 @@ from jobs.process import BaseExtensionProcess
 import tqdm
 
 from toolkit.caption_grounding import boxes_path
+from toolkit.hf_token_retry import install_hf_token_retry
 from toolkit.train_tools import get_torch_dtype
 
 AITK_Status = Literal["running", "stopped", "error", "completed"]
@@ -129,6 +130,9 @@ class BaseCaptioner(BaseExtensionProcess):
     caption_config_class = CaptionConfig
 
     def __init__(self, process_id: int, job, config: OrderedDict, **kwargs):
+        # caption jobs and the recaption worker run in their own process, where no
+        # training job has installed this
+        install_hf_token_retry()
         super(BaseCaptioner, self).__init__(process_id, job, config, **kwargs)
         self.sqlite_db_path = self.config.get("sqlite_db_path", "./aitk_db.db")
         self.job_id = os.environ.get("AITK_JOB_ID", None)
