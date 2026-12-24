@@ -198,6 +198,15 @@ def predict_velocity(
 
     img_tokens, pos, mask = prepare(latents, context.shape[1], patch, text_mask)
 
+    # No padding anywhere (always so for one picture): the model can skip its
+    # 256-token padding and the attention mask. Decided here, not in the model's
+    # forward, which whole-model torch.compile traces.
+    trim = (
+        getattr(model, "trim_padding", False)
+        and ref_kv_cache is None
+        and bool(text_mask.all())
+    )
+
     # Background kept: run only the planned image tokens, each with its own
     # position row; the dropped rows come back as zeros (their loss weight is 0).
     keep = None
@@ -209,7 +218,7 @@ def predict_velocity(
             raise ValueError(
                 f"background_kept plan is for {token_keep.n_tokens} tokens, latent has {full_imglen}"
             )
-        keep = token_keep.select(context.shape[1], round_to=256)
+        keep = token_keep.select(context.shape[1], round_to=32 if trim else 256)
         if keep is not None:
             keep = keep.to(img_tokens.device)
             txtlen = context.shape[1]
@@ -227,6 +236,7 @@ def predict_velocity(
         img_tokens = torch.cat((img_tokens, ref_tokens), dim=1)
         pos = torch.cat((pos, ref_pos), dim=1)
         mask = torch.cat((mask, ref_mask), dim=1)
+        trim = trim and not isolate_refs and bool(ref_mask.all())
 
     capture = None
     if ref_kv_cache is not None and not reuse_ref_kv and reflen > 0:
@@ -237,7 +247,7 @@ def predict_velocity(
         context=context,
         t=t,
         pos=pos,
-        mask=mask,
+        mask=None if trim else mask,
         reflen=reflen,
         isolate_refs=isolate_refs,
         ref_kv_capture=capture,

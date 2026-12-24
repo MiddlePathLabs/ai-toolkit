@@ -440,6 +440,9 @@ class SingleStreamDiT(nn.Module, OstrisModelMixin):
         # partial checkpointing: >0 keeps activations for the last N trunk
         # blocks (text fusion is never checkpointed, so the count is trunk-only)
         self.gradient_checkpointing_skip_blocks = 0
+        # predict_velocity passes mask=None when no token is padding (see forward).
+        # Off for compile_dynamic: false, which needs the fixed 256-token sizes.
+        self.trim_padding = True
 
         headdim = config.features // config.heads
         axes = [
@@ -525,11 +528,17 @@ class SingleStreamDiT(nn.Module, OstrisModelMixin):
         ref_kv_capture: list | None = None,
         ref_kv_cache: tuple[list, Tensor] | None = None,
     ) -> Tensor:
+        # mask=None: every token is real. The blocks then run the exact sequence
+        # with no attention mask, instead of 256-token padding under a dense one.
+        # Same result; the shorter sequence and unmasked attention are faster.
+        # (Fizgig 863e3381, thanks @knoic; Apache-2.0, docs/licenses/Fizgig-NOTICE.txt)
+        if mask is None and (ref_kv_cache is not None or (reflen > 0 and isolate_refs)):
+            raise ValueError("isolated or cached references need the token mask")
         img = self.first(img)
         t = self.tmlp(temb(t, self.config.tdim, device=img.device, dtype=img.dtype))
         tvec = self.tproj(t)
 
-        txtmask = _mask(mask[:, : context.shape[1]])
+        txtmask = None if mask is None else _mask(mask[:, : context.shape[1]])
 
         context = self.txtfusion(context, mask=txtmask)
         context = self.txtmlp(context)
@@ -539,7 +548,7 @@ class SingleStreamDiT(nn.Module, OstrisModelMixin):
 
         # Pad combined sequence to a multiple of 256 to stabilize compiled kernel shapes.
         fulllen = combined.shape[1]
-        _padlen = (-fulllen) % 256
+        _padlen = 0 if mask is None else (-fulllen) % 256
         if _padlen > 0:
             combined = F.pad(combined, (0, 0, 0, _padlen))
             mask = F.pad(mask, (0, _padlen), value=False)
@@ -563,7 +572,7 @@ class SingleStreamDiT(nn.Module, OstrisModelMixin):
             blockvec = (tvec, self.tproj(t0), txtlen + imglen - reflen)
 
         padmask = mask  # (B, L) key-padding mask, incl. the 256-alignment pad
-        mask = _mask(mask)
+        mask = None if mask is None else _mask(mask)
 
         if reflen > 0 and isolate_refs:
             # Asymmetric attention (OminiControl2-style "feature reuse"): ref

@@ -229,6 +229,10 @@ class Krea2Model(QwenImageVAEHolderMixin, BaseModel):
         transformer = SingleStreamDiT.load_from_state_dict(
             state_dict, dtype, config=config
         )
+        # fixed-shape compile would rebuild for every caption length without padding
+        transformer.trim_padding = not (
+            self.model_config.compile and self.model_config.compile_dynamic is False
+        )
         del state_dict
         flush()
         return transformer

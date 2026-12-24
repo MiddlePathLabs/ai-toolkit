@@ -17,7 +17,7 @@ mask (``mask_path``) above 0.5. A step without one runs whole. The selection is 
 holds no state, survives exact resume, and leaves the global RNG (noise, timesteps) unchanged.
 
 The model owns the final count. It rounds the kept tokens up so that text + image fills its compile padding (Krea 2
-pads to 256), because those slots cost the same either way.
+pads to 256 when it pads), because those slots cost the same either way, and to a multiple of 32 when it doesn't pad.
 
 Idea and ring / share design from Fizgig ``families/thinning.py`` (``thin_tokens``), Apache-2.0; see
 ``docs/licenses/Fizgig-NOTICE.txt``. Reimplemented for this trainer's subject masks, loss reduction and resume.

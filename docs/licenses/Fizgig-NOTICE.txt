@@ -20,6 +20,7 @@ carries an origin note in its docstring:
   scripts/lora_profile.py         - from src/fizgig/families/block_profile.py
   toolkit/mask_checks.py          - from src/fizgig/dataset/masks.py (mask_problem, aspect_ok)
   toolkit/low_noise_schedule.py   - from src/fizgig/moss_image/driver.py (_share, mu_for_clean_share)
+  extensions_built_in/diffusion_models/krea2/src/mmdit.py (mask=None path) - from src/fizgig/krea2/model.py
 Changes: rewritten for this codebase's key formats, dataset and compile plumbing;
 format-agnostic module discovery; per-module rank rules, scaling and dropping;
 per-module rank statistics and multi-file HTML/JSON reports.
