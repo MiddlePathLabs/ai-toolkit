@@ -1,19 +1,37 @@
 ---
 name: Bug Report
-about: For bugs only. Not for feature requests or questions.
+about: Something in this fork is broken or gives wrong results.
 title: ''
 labels: ''
 assignees: ''
 ---
 
-## This is for bugs only
+<!-- Issues are public. Remove tokens, private paths and personal photos from logs and configs before posting. -->
 
-Did you already ask [in the discord](https://discord.gg/VXmU2f5WEU)?
+## What happened
 
-Yes/No
+What did you do, what did you expect, and what happened instead?
 
-You verified that this is a bug and not a feature request or question by asking [in the discord](https://discord.gg/VXmU2f5WEU)?
+## Model and settings
 
-Yes/No
+- Model:
+- Options that seem related (or the relevant part of the job config):
 
-## Describe the bug
+## Your setup
+
+- GPU and VRAM:
+- Operating system:
+- Commit (`git rev-parse --short HEAD`):
+- Installed with the manager or manually:
+
+## Log
+
+Paste the error and the lines just before it.
+
+```text
+
+```
+
+## Does it also happen in upstream ostris/ai-toolkit?
+
+Yes / No / Not tested
