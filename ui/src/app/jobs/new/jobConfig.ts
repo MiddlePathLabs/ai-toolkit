@@ -95,6 +95,7 @@ export const defaultFaceIDConfig: FaceIDConfig = {
   identity_loss_average_blend: 0,
   identity_loss_use_random: false,
   identity_loss_num_refs: 0,
+  identity_loss_crop_decode: false,
 };
 
 // Safe disabled defaults for the process-level auto-masking section. Enable =

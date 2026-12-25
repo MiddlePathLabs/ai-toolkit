@@ -378,7 +378,7 @@
       "what": "torch.compile the transformer.",
       "when": "Runs longer than a few hundred steps, where the first-step compile time is repaid. On Krea 2 it also switches on per-block compile under checkpointing (see block_compile).",
       "model_notes": {
-        "krea2": "compile: true selects the measured fast path: block_compile and block_compile_with_checkpointing default to true."
+        "krea2": "compile: true selects the measured fast path: block_compile and block_compile_with_checkpointing default to true. The fused QK-norm + RoPE kernel from ZenTrainer is left out on purpose: it slows compiled training down."
       },
       "conflicts": [],
       "status": "measured",
@@ -390,6 +390,10 @@
         {
           "kind": "measurement",
           "note": "Per the ModelConfig comment: whole-model compile measured about no gain on this fork's stack; the block path under checkpointing was validated with native ConvRot8."
+        },
+        {
+          "kind": "measurement",
+          "note": "Fused QK-norm + RoPE on Krea 2 (RTX 5090, forward + backward): 2% faster eager, 6% slower block-compiled."
         }
       ]
     },
@@ -452,7 +456,7 @@
       ],
       "origin": "fork",
       "what": "Lets the per-block compile path run under gradient checkpointing.",
-      "when": "Krea 2 with native ConvRot8: on by default with compile. Set it false (or block_compile false) when you need w8a8 or comfy_kitchen.",
+      "when": "Krea 2 with native ConvRot8: on by default with compile. Works with convrot8_backward w8a8_cuda. Set it false (or block_compile false) when you need w8a8 or comfy_kitchen.",
       "requires": [
         "model.compile = true",
         "model.block_compile = true"
@@ -667,21 +671,26 @@
       "owner": "toolkit.config_modules:ModelConfig",
       "attr": "convrot8_backward",
       "type": "enum",
-      "range": "native, w8a8",
+      "range": "native, w8a8, w8a8_cuda",
       "default": "native",
       "models": [
         "krea2"
       ],
       "origin": "fork",
-      "what": "Backward pass through ConvRot8 layers. w8a8 runs the input-gradient matmul in int8.",
-      "when": "Experimental. Needs block_compile_with_checkpointing off (or no checkpointing), which costs more than w8a8 saves on most setups.",
+      "what": "Backward pass through ConvRot8 layers. w8a8_cuda runs the input-gradient matmul in int8 CUDA kernels and keeps the strongest channels in bf16. w8a8 is the older int8 mode.",
+      "when": "w8a8_cuda for faster Krea 2 steps, with or without compile. No full training run has been compared with native yet. Avoid w8a8: its LoRA gradients were 12-57% off native on real data.",
       "requires": [
-        "model.qtype = convrot8"
+        "model.qtype = convrot8",
+        "model.convrot8_backend = native (for w8a8_cuda)"
       ],
       "conflicts": [
         {
           "path": "model.block_compile_with_checkpointing",
-          "note": "segfault; refused at startup. On Krea 2 with compile: true, set block_compile_with_checkpointing: false explicitly."
+          "note": "w8a8 only: refused at startup. w8a8_cuda works with it."
+        },
+        {
+          "path": "model.convrot8_backend",
+          "note": "w8a8_cuda needs native"
         }
       ],
       "status": "experimental",
@@ -689,6 +698,14 @@
         {
           "kind": "code",
           "ref": "toolkit/config_modules.py validate_block_compile_under_checkpointing"
+        },
+        {
+          "kind": "measurement",
+          "note": "RTX 5090, 1024x1024, rank 16, cached data, forward + backward: w8a8_cuda 14% faster compiled and 13% faster eager; LoRA gradient within 2-6% of native."
+        },
+        {
+          "kind": "test",
+          "ref": "testing/test_convrot_w8a8_cuda.py"
         }
       ]
     },
@@ -944,6 +961,35 @@
       ],
       "status": "experimental",
       "evidence": []
+    },
+    {
+      "path": "face_id.identity_loss_crop_decode",
+      "group": "identity",
+      "owner": "toolkit.config_modules:FaceIDConfig",
+      "attr": "identity_loss_crop_decode",
+      "type": "bool",
+      "default": false,
+      "models": [
+        "*"
+      ],
+      "origin": "fork",
+      "what": "Decodes only the area around each face for the identity loss instead of the whole image.",
+      "when": "Identity loss is on and you want faster steps or less peak VRAM. Only measured with the Qwen-Image VAE.",
+      "requires": [
+        "face_id.identity_loss_weight > 0"
+      ],
+      "conflicts": [],
+      "status": "measured",
+      "evidence": [
+        {
+          "kind": "measurement",
+          "note": "12 images at 1024x1024, Qwen-Image VAE: 449 to 96 ms and 17.4 to 10.1 GiB peak for decode, ArcFace and backward; likeness scores within 0.004, gradient cosine at least 0.97."
+        },
+        {
+          "kind": "test",
+          "ref": "testing/test_perceptual_port_fixes.py"
+        }
+      ]
     },
     {
       "path": "subject_mask.subject_identity_dataset",

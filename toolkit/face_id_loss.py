@@ -12,6 +12,7 @@ the diffusion/depth ``loss_split`` alternation.
 """
 from __future__ import annotations
 
+import math
 from typing import Optional
 
 import torch
@@ -130,6 +131,42 @@ def map_face_bbox_to_training_frame(norm_bbox, file_item):
     if fx2 <= fx1 or fy2 <= fy1:
         return None
     return [fx1, fy1, fx2, fy2]
+
+
+# Latent cells decoded around the padded face box, so the VAE's convolutions see
+# real context at its edge. On the Qwen-Image VAE 4 was as close to the full
+# decode as 16 (mean cosine-similarity change 0.001).
+FACE_CROP_MARGIN = 4
+
+
+def face_latent_window(frame_bbox, latent_h: int, latent_w: int):
+    """The latent rectangle to decode for one face, and the face inside it.
+
+    ``frame_bbox`` is ``[x1, y1, x2, y2]`` as fractions of the frame (None: the
+    whole frame). Returns ``((top, bottom, left, right), bbox)`` with ``bbox`` as
+    fractions of that rectangle. It covers the 15% padding the ArcFace crop adds
+    and starts and ends on even cells, for VAEs that patch their latents.
+
+    The crop-only decode follows ZenTrainer's SparseID (Nynxz, MIT); the
+    implementation is this fork's own.
+    """
+    if frame_bbox is None:
+        return (0, latent_h, 0, latent_w), None
+
+    def span(lo, hi, size):
+        pad = (hi - lo) * 0.15
+        start = math.floor((lo - pad) * size) - FACE_CROP_MARGIN
+        end = math.ceil((hi + pad) * size) + FACE_CROP_MARGIN
+        return max(0, start - start % 2), min(size, end + end % 2)
+
+    x1, y1, x2, y2 = frame_bbox
+    left, right = span(x1, x2, latent_w)
+    top, bottom = span(y1, y2, latent_h)
+    w, h = right - left, bottom - top
+    return (top, bottom, left, right), [
+        (x1 * latent_w - left) / w, (y1 * latent_h - top) / h,
+        (x2 * latent_w - left) / w, (y2 * latent_h - top) / h,
+    ]
 
 
 # ---------------------------------------------------------------------------

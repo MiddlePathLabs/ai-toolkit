@@ -1070,13 +1070,17 @@ _int8_w8a8_backward_warned = False
 _int8_w8a8_transpose_compiled = None
 _int8_w8a8_ones_cache: dict = {}
 _int8_w8a8_nonfinite_acc = None
+# model.convrot8_backward: w8a8_cuda (see convrot_w8a8_cuda.py)
+_INT8_W8A8_CUDA_BACKWARD = False
 
 
 def set_w8a8_backward(enabled: bool) -> None:
     """Process-wide switch for the W8A8 input-gradient (krea2 loader sets it
-    from model.convrot8_backward; the training process hosts one model)."""
-    global _INT8_W8A8_BACKWARD
+    from model.convrot8_backward; the training process hosts one model). Also
+    turns the w8a8_cuda backward off: only resolve_w8a8_backward enables it."""
+    global _INT8_W8A8_BACKWARD, _INT8_W8A8_CUDA_BACKWARD
     _INT8_W8A8_BACKWARD = bool(enabled)
+    _INT8_W8A8_CUDA_BACKWARD = False
 
 
 def w8a8_backward_enabled() -> bool:
@@ -1092,7 +1096,13 @@ def resolve_w8a8_backward(config_mode: str):
     """Per-job resolution of the W8A8 backward mode. config w8a8 or the env
     escape hatch enable it; anything else RESETS the process-wide flag, so
     sequential jobs in one process never inherit the previous job's mode.
-    Returns (enabled, source or None)."""
+    Returns (enabled, source or None). w8a8_cuda takes the layers its kernels
+    support; the others keep the dequant backward."""
+    global _INT8_W8A8_CUDA_BACKWARD
+    if config_mode == "w8a8_cuda":
+        set_w8a8_backward(False)
+        _INT8_W8A8_CUDA_BACKWARD = True
+        return True, "config"
     enabled = config_mode == "w8a8" or _INT8_W8A8_BACKWARD_ENV
     set_w8a8_backward(enabled)
     if not enabled:
@@ -1108,6 +1118,10 @@ def drain_w8a8_nonfinite() -> int:
     contributions inside the int8 clamp and are NOT counted. One device sync
     per call; callers poll it sparsely."""
     global _int8_w8a8_nonfinite_acc
+    if _INT8_W8A8_CUDA_BACKWARD:
+        from toolkit.util.convrot_w8a8_cuda import drain_nonfinite
+
+        return drain_nonfinite()
     acc = _int8_w8a8_nonfinite_acc
     if acc is None:
         return 0
@@ -1621,6 +1635,20 @@ class ConvRotInt8Quantizer(OstrisQuantizer):
             # training: gated on requires_grad alone so both gradient-checkpoint
             # passes take the same branch
             if _int8_gemm_supported(x.device):
+                if _INT8_W8A8_CUDA_BACKWARD and type(self) is ConvRotInt8Quantizer:
+                    from toolkit.util import convrot_w8a8_cuda as w8a8_cuda
+
+                    if w8a8_cuda.eligible(self._qdata(module), rot, x.dtype):
+                        # same forward; the backward kernel does the rotation too
+                        out = w8a8_cuda.linear_ste(
+                            x.reshape(-1, in_f),
+                            self._qdata(module),
+                            self._scales_u8(module),
+                            module.bias,
+                            self.act_qmax,
+                            str(x.dtype).split(".")[-1],
+                        )
+                        return out.reshape(*x.shape[:-1], out_f)
                 # int8 tensor-core forward (bit-identical to the inference path)
                 # with a straight-through analytic backward. the rotation stays a
                 # cublas matmul: an in-kernel tl.dot rotation was tried and measured

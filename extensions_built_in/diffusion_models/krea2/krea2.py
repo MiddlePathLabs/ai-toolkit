@@ -567,14 +567,22 @@ class Krea2Model(QwenImageVAEHolderMixin, BaseModel):
         # following a w8a8 job in the same process resets instead of
         # inheriting it (the env var stays an ungated escape hatch). Config
         # eligibility (arch krea2 + qtype convrot8) is enforced at validation.
-        from toolkit.util.convrot_quant import resolve_w8a8_backward
+        from toolkit.util.convrot_quant import resolve_w8a8_backward, set_w8a8_backward
 
         backward_on, backward_source = resolve_w8a8_backward(
             getattr(self.model_config, "convrot8_backward", "native")
         )
         if backward_on:
+            mode = "w8a8"
+            if getattr(self.model_config, "convrot8_backward", "native") == "w8a8_cuda":
+                from toolkit.util.convrot_w8a8_cuda import load as load_w8a8_cuda
+
+                mode = "w8a8_cuda"
+                if not load_w8a8_cuda(self.device_torch):
+                    set_w8a8_backward(False)  # clears the w8a8_cuda switch too
+                    mode = "native (w8a8_cuda needs an NVIDIA GPU, sm_80 or newer)"
             self.print_and_status_update(
-                f"ConvRot8 backward: w8a8 (source: {backward_source})"
+                f"ConvRot8 backward: {mode} (source: {backward_source})"
             )
         flush()
 

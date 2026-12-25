@@ -1180,8 +1180,10 @@ class ModelConfig:
         if self.convrot8_backend_strict and self.convrot8_backend != "comfy_kitchen":
             raise ValueError("convrot8_backend_strict requires comfy_kitchen")
         self.convrot8_backward = kwargs.get("convrot8_backward", "native")
-        if self.convrot8_backward not in ("native", "w8a8"):
-            raise ValueError("convrot8_backward must be native or w8a8")
+        if self.convrot8_backward not in ("native", "w8a8", "w8a8_cuda"):
+            raise ValueError("convrot8_backward must be native, w8a8 or w8a8_cuda")
+        if self.convrot8_backward == "w8a8_cuda" and self.convrot8_backend != "native":
+            raise ValueError("convrot8_backward w8a8_cuda requires convrot8_backend: native")
         self.low_vram = kwargs.get("low_vram", False)
         self.attn_masking = kwargs.get("attn_masking", False)
         if self.attn_masking and not self.is_flux:
@@ -1315,9 +1317,9 @@ class ModelConfig:
         if self.convrot8_backend == "comfy_kitchen":
             if self.arch != "krea2" or self.qtype != "convrot8":
                 raise ValueError("comfy_kitchen is experimental and requires arch: krea2 and qtype: convrot8")
-        if self.convrot8_backward == "w8a8":
+        if self.convrot8_backward != "native":
             if self.arch != "krea2" or self.qtype != "convrot8":
-                raise ValueError("convrot8_backward w8a8 is experimental and requires arch: krea2 and qtype: convrot8")
+                raise ValueError(f"convrot8_backward {self.convrot8_backward} is experimental and requires arch: krea2 and qtype: convrot8")
             
         
         # handle migrating to new model arch
@@ -1518,7 +1520,7 @@ def validate_block_compile_under_checkpointing(
             "block_compile under gradient checkpointing is incompatible with "
             "convrot8_backward: w8a8: the combination segfaults (exit 139) "
             "inside the first training step with no Python exception, so it "
-            "cannot fall back at runtime. Use convrot8_backward: native, or "
+            "cannot fall back at runtime. Use convrot8_backward: w8a8_cuda or native, or "
             "set model.block_compile_with_checkpointing: false (on krea2 it "
             "defaults to true under compile)."
         )
@@ -1745,6 +1747,9 @@ class FaceIDConfig:
         self.identity_loss_average_blend: float = float(kwargs.get('identity_loss_average_blend', 0.0))
         self.identity_loss_use_random: bool = bool(kwargs.get('identity_loss_use_random', False))
         self.identity_loss_num_refs: int = int(kwargs.get('identity_loss_num_refs', 0))
+        # Decode only the latents around each face instead of the whole frame.
+        # Off by default: the decoded pixels differ slightly near the crop.
+        self.identity_loss_crop_decode: bool = bool(kwargs.get('identity_loss_crop_decode', False))
 
         if not 0.0 <= self.identity_loss_average_blend <= 1.0:
             raise ValueError(

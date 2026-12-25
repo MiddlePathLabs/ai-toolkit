@@ -2,6 +2,7 @@ import { JobConfig } from '@/types';
 import { ModelArch } from './options';
 import { objectCopy } from '@/utils/basic';
 import { setNestedValue } from '@/utils/hooks';
+import { keepSupportedBackward } from './convrotBackwardPolicy';
 
 const expandDatasetDefaults = (
   defaults: { [key: string]: any },
@@ -46,6 +47,11 @@ export const buildModelArchChange = (
   for (const key in newDefaults) {
     const value = newDefaults[key][0];
     if (value !== undefined) setValue(value, key);
+  }
+  // Exception to the rule above: this one makes the job fail at startup.
+  const model = candidate.config.process[0].model;
+  if (model.convrot8_backward !== keepSupportedBackward(model)) {
+    setValue(undefined, 'config.process[0].model.convrot8_backward');
   }
   return candidate;
 };

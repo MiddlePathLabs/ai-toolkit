@@ -1036,6 +1036,16 @@ const docs: { [key: string]: ConfigDoc } = {
       </>
     ),
   },
+  'face_id.identity_loss_crop_decode': {
+    title: 'Decode Face Only',
+    description: (
+      <>
+        Decodes just the area around each face instead of the whole image, which makes identity loss steps faster and
+        lowers their peak VRAM. Likeness scores change very little (about 0.001 on Krea 2). Other models are not
+        measured yet.
+      </>
+    ),
+  },
   'face_id.identity_loss_num_refs': {
     title: 'Best-of References',
     description: (
@@ -1450,6 +1460,42 @@ const docs: { [key: string]: ConfigDoc } = {
     title: 'Max Denoising Step',
     summary: 'Do not train on timesteps above this.',
     description: 'Leave at 999 unless you are excluding near-pure-noise latents.',
+  },
+  'model.convrot8_backward': {
+    title: 'ConvRot8 Backward',
+    summary: 'Runs the backward pass of the quantized layers in int8. About 13% faster training steps on Krea 2.',
+    description: (
+      <>
+        <b>Native</b> converts the weights back to bf16 for the backward pass.
+        <br />
+        <br />
+        <b>Fast int8</b> (<code>w8a8_cuda</code>) uses CUDA int8 kernels. Forward + backward measured 14% faster with
+        Compile Model on and 13% faster with it off (RTX 5090, 1024px, rank 16), with the same VRAM. LoRA gradients
+        stay within 2–6% of native. Experimental: it has not been compared with native over a full training run.
+        <br />
+        <br />
+        Needs Krea 2, Transformer set to 8bit convrot, and an NVIDIA GPU from the RTX 30 series or newer. On other GPUs
+        the job falls back to native and says so in the log.
+        <br />
+        <br />
+        The older <code>w8a8</code> mode is only listed if a config already uses it. Its LoRA gradients were 12–57% off
+        native on real data, and it does not work with Compile Model.
+      </>
+    ),
+  },
+  'model.compile': {
+    title: 'Compile Model',
+    summary: 'Runs the transformer through torch.compile. The first steps are slow, the rest are faster.',
+    description: (
+      <>
+        Worth it for runs longer than a few hundred steps. On Krea 2 each block is compiled on its own, which also works
+        with gradient checkpointing and with the Fast int8 backward.
+        <br />
+        <br />
+        ZenTrainer&apos;s fused QK-norm + RoPE kernel is deliberately not included: on Krea 2 it was 2% faster with
+        compile off but 6% slower with compile on, probably because compile already optimizes those operations itself.
+      </>
+    ),
   },
   'model.compile_mode': {
     title: 'Compile Mode',

@@ -42,6 +42,13 @@ import {
   getDepthToggleUpdates,
   isLowVramLocked,
 } from './depthUiPolicy';
+import {
+  getBackwardOptions,
+  getBackwardWarning,
+  getInt8BackwardBlockReason,
+  isKrea2,
+  keepSupportedBackward,
+} from './convrotBackwardPolicy';
 type Props = {
   jobConfig: JobConfig;
   setJobConfig: (value: any, key?: string) => void;
@@ -88,6 +95,9 @@ export default function SimpleJob({
   const modelArch = useMemo(() => {
     return modelArchs.find(a => a.name === jobConfig.config.process[0].model.arch) as ModelArch;
   }, [modelArchs, jobConfig.config.process[0].model.arch]);
+  const modelConfig = jobConfig.config.process[0].model;
+  const int8BackwardBlocked = getInt8BackwardBlockReason(modelConfig);
+  const backwardWarning = getBackwardWarning(modelConfig);
   // archs whose prompts carry boxes get the prompt box editor
   const promptBoxFormat = getPromptBoxFormat(modelArch);
 
@@ -736,6 +746,7 @@ export default function SimpleJob({
                 label="Transformer"
                 value={jobConfig.config.process[0].model.quantize ? jobConfig.config.process[0].model.qtype : ''}
                 onChange={value => {
+                  const quantize = value !== '';
                   if (value === '') {
                     setJobConfig(false, 'config.process[0].model.quantize');
                     value = defaultQtype;
@@ -743,9 +754,40 @@ export default function SimpleJob({
                     setJobConfig(true, 'config.process[0].model.quantize');
                   }
                   setJobConfig(value, 'config.process[0].model.qtype');
+                  const model = jobConfig.config.process[0].model;
+                  if (model.convrot8_backward !== keepSupportedBackward({ ...model, quantize, qtype: value })) {
+                    setJobConfig(undefined, 'config.process[0].model.convrot8_backward');
+                  }
                 }}
                 options={transformerQuantizationOptions}
               />
+              {((isKrea2(modelConfig.arch) && !isMac()) || (modelConfig.convrot8_backward ?? 'native') !== 'native') && (
+                <>
+                  <SelectInput
+                    label="ConvRot8 Backward"
+                    docKey="model.convrot8_backward"
+                    value={modelConfig.convrot8_backward ?? 'native'}
+                    // stays usable when a loaded config holds a mode it can't run, so it can be reset
+                    disabled={int8BackwardBlocked !== null && (modelConfig.convrot8_backward ?? 'native') === 'native'}
+                    onChange={value =>
+                      setJobConfig(
+                        value === 'native' ? undefined : value,
+                        'config.process[0].model.convrot8_backward',
+                      )
+                    }
+                    options={
+                      int8BackwardBlocked === null
+                        ? getBackwardOptions(modelConfig.convrot8_backward)
+                        : getBackwardOptions(modelConfig.convrot8_backward).filter(
+                            option => option.value === 'native' || option.value === modelConfig.convrot8_backward,
+                          )
+                    }
+                  />
+                  {(int8BackwardBlocked ?? backwardWarning) && (
+                    <div className="text-xs text-gray-400">{int8BackwardBlocked ?? backwardWarning}</div>
+                  )}
+                </>
+              )}
               {!disableSections.includes('model.quantize_te') && !isLlmModel && (
                 <SelectInput
                   label="Text Encoder"
@@ -784,6 +826,7 @@ export default function SimpleJob({
                   <Checkbox
                     label="Compile Model"
                     className="pt-2"
+                    docKey="model.compile"
                     checked={jobConfig.config.process[0].model.compile || false}
                     onChange={value => {
                       setJobConfig(value, 'config.process[0].model.compile');
@@ -2447,6 +2490,15 @@ export default function SimpleJob({
                             }
                             placeholder="eg. 0"
                             min={0}
+                          />
+                          <Checkbox
+                            label="Decode Face Only"
+                            docKey={'face_id.identity_loss_crop_decode'}
+                            className="pt-2"
+                            checked={faceIdConfig?.identity_loss_crop_decode ?? false}
+                            onChange={checked =>
+                              setJobConfig(checked, 'config.process[0].face_id.identity_loss_crop_decode')
+                            }
                           />
                           <div className="text-xs text-gray-400 pt-2">
                             Uses a frozen ArcFace (w600k_r50, InsightFace buffalo_l) to match the identity

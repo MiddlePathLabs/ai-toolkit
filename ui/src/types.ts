@@ -288,6 +288,7 @@ export interface FaceIDConfig {
   identity_loss_average_blend?: number;
   identity_loss_use_random?: boolean;
   identity_loss_num_refs?: number;
+  identity_loss_crop_decode?: boolean;
 }
 
 export interface SubjectMaskConfig {
@@ -428,6 +429,8 @@ export interface ModelConfig {
   compile_mode?: 'default' | 'lite' | 'reduce-overhead' | 'max-autotune' | 'max-autotune-no-cudagraphs';
   compile_fullgraph?: boolean;
   compile_dynamic?: boolean | 'seq';
+  convrot8_backend?: 'native' | 'comfy_kitchen';
+  convrot8_backward?: 'native' | 'w8a8' | 'w8a8_cuda';
   cache_size_limit?: number;
   vae_path?: string | null;
   te_name_or_path?: string | null;

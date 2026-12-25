@@ -340,6 +340,63 @@ def test_trainer_identity_skips_sample_whose_face_was_cropped_out():
     assert torch.is_tensor(loss)
 
 
+def test_face_latent_window_covers_the_padded_face():
+    from toolkit.face_id_loss import face_latent_window
+
+    assert face_latent_window(None, 64, 48) == ((0, 64, 0, 48), None)
+    face = [0.40, 0.30, 0.52, 0.45]
+    (top, bottom, left, right), box = face_latent_window(face, 128, 96)
+    assert all(v % 2 == 0 for v in (top, bottom, left, right))
+    assert left <= (0.40 - 0.018) * 96 - 4 and right >= (0.52 + 0.018) * 96 + 4
+    assert top <= (0.30 - 0.0225) * 128 - 4 and bottom >= (0.45 + 0.0225) * 128 + 4
+    back = [(box[0] * (right - left) + left) / 96, (box[1] * (bottom - top) + top) / 128,
+            (box[2] * (right - left) + left) / 96, (box[3] * (bottom - top) + top) / 128]
+    assert back == pytest.approx(face)
+    assert face_latent_window([0.0, 0.0, 1.0, 1.0], 64, 48)[0] == (0, 64, 0, 48)
+
+
+def test_trainer_crop_decode_matches_the_full_decode():
+    # a decoder without cross-pixel context: cropping the latents must not
+    # change what ArcFace sees, nor the loss or its gradient
+    class Encoder:
+        def __call__(self, pixels, bboxes=None, return_crops=False):
+            out = []
+            for px, box in zip(pixels, bboxes):
+                x1, y1, x2, y2 = (0, 0, px.shape[2], px.shape[1]) if box is None else (round(v) for v in box)
+                out.append(torch.nn.functional.adaptive_avg_pool2d(px[:, y1:y2, x1:x2], (8, 8)).flatten())
+            emb = torch.nn.functional.pad(torch.stack(out), (0, 512 - 192))
+            return torch.nn.functional.normalize(emb, dim=-1), None
+
+    decoded = []
+    torch.manual_seed(0)
+    noisy, pred = torch.randn(3, 4, 32, 64), torch.randn(3, 4, 32, 64)
+    gone = _item(scale_to_width=512, scale_to_height=256, crop_x=256, crop_width=256, crop_height=256)
+    results = []
+    for crop in (False, True):
+        trainer = _fake_trainer()
+
+        def decode(latents, device=None, dtype=None):
+            decoded.append(tuple(latents.shape))
+            return torch.tanh(latents[:, :3]).repeat_interleave(8, 2).repeat_interleave(8, 3)
+
+        trainer.sd.decode_latents = decode
+        trainer.face_id_config = FaceIDConfig(
+            identity_loss_weight=1.0, identity_loss_min_cos=-2.0, identity_loss_crop_decode=crop)
+        trainer._id_loss_model, trainer._identity_mean_embed, trainer._id_face_detector = Encoder(), None, None
+        leaf = pred.clone().requires_grad_(True)
+        loss = trainer._compute_face_identity_anchor_loss(
+            leaf, noisy, torch.full((3,), 500.0),
+            _identity_batch([_item(), gone, _item()],
+                            [_bbox(0.5, 0.5, 0.625, 0.75), _bbox(0.05, 0.2, 0.2, 0.4), _bbox(0.125, 0.25, 0.25, 0.5)]),
+        )
+        loss.backward()
+        results.append((loss.detach(), leaf.grad))
+    assert results[0][1].count_nonzero() > 0
+    torch.testing.assert_close(results[0], results[1])
+    assert decoded[0] == (3, 4, 32, 64)
+    assert len(decoded) == 3 and all(s[0] == 1 and s[3] < 64 for s in decoded[1:])  # the lost face is not decoded
+
+
 def test_trainer_body_shape_passes_full_frame_bbox():
     from toolkit.config_modules import BodyShapeConfig
 

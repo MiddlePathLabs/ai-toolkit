@@ -2246,7 +2246,8 @@ class SDTrainer(BaseSDTrainProcess):
         would otherwise score spuriously. Returns the weighted-mean contribution.
         """
         from toolkit.face_id_loss import (
-            identity_dataset_key, identity_reference_cosine, map_face_bbox_to_training_frame, UNKNOWN_FRAME,
+            face_latent_window, identity_dataset_key, identity_reference_cosine,
+            map_face_bbox_to_training_frame, UNKNOWN_FRAME,
         )
 
         cfg = self.face_id_config
@@ -2328,20 +2329,34 @@ class SDTrainer(BaseSDTrainProcess):
 
         if next(self.sd.vae.parameters()).device != self.device_torch:
             self.sd.vae.to(self.device_torch)
-        decoded = self.sd.decode_latents(
-            x0, device=self.device_torch, dtype=self.sd.vae_torch_dtype,
-        )
-        pixels = ((decoded.float() + 1.0) * 0.5).clamp(0, 1)
 
-        # Training-frame fractions -> x0_pixels coords; None -> full frame.
-        _, _, px_h, px_w = pixels.shape
-        scaled_bboxes = [
-            None if fb is None else [fb[0] * px_w, fb[1] * px_h, fb[2] * px_w, fb[3] * px_h]
-            for fb in frame_bboxes
-        ]
+        def decode_pixels(latents, bboxes):
+            decoded = self.sd.decode_latents(
+                latents, device=self.device_torch, dtype=self.sd.vae_torch_dtype,
+            )
+            pixels = ((decoded.float() + 1.0) * 0.5).clamp(0, 1)
+            # Fractions of the decoded frame -> pixels; None -> full frame.
+            _, _, px_h, px_w = pixels.shape
+            scaled = [
+                None if fb is None else [fb[0] * px_w, fb[1] * px_h, fb[2] * px_w, fb[3] * px_h]
+                for fb in bboxes
+            ]
+            return pixels, scaled
 
         idx_map = [i for i in range(B) if valid[i]]
-        gen_emb, arcface_crops = encoder(pixels[idx_map], bboxes=[scaled_bboxes[i] for i in idx_map], return_crops=True)
+        if getattr(cfg, 'identity_loss_crop_decode', False):
+            embs, crops = [], []
+            for i in idx_map:
+                (top, bottom, left, right), bbox = face_latent_window(frame_bboxes[i], *x0.shape[-2:])
+                pixels, scaled = decode_pixels(x0[i:i + 1, :, top:bottom, left:right], [bbox])
+                emb, crop = encoder(pixels, bboxes=scaled, return_crops=True)
+                embs.append(emb)
+                crops.append(crop)
+            gen_emb = torch.cat(embs)
+            arcface_crops = None if crops[0] is None else torch.cat(crops)
+        else:
+            pixels, scaled = decode_pixels(x0, frame_bboxes)
+            gen_emb, arcface_crops = encoder(pixels[idx_map], bboxes=[scaled[i] for i in idx_map], return_crops=True)
         ref_subset = ref_emb[idx_map].to(pixels.device, dtype=torch.float32)
 
         # SCRFD quality gate: skip generated crops where no face is detected.

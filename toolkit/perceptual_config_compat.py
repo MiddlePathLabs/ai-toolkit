@@ -48,6 +48,7 @@ SUPPORTED_FACE_ID_KEYS = frozenset({
     'identity_loss_use_average',
     'identity_loss_average_blend',
     'identity_loss_use_random',
+    'identity_loss_crop_decode',
     'identity_loss_num_refs',
 })
 
